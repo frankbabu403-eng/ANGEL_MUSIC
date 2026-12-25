@@ -291,24 +291,46 @@ BOT_USERNAME = "ARU_CHATBOT"
 VERSION   = "v48 ✨ Gaali-Mute-Buttons + AutoReply-Both + Fast-Restart"
 
 # ══ 🎵 MUSIC API ══
-# All-Market / AnnieMusic API (song name / YouTube URL / movie audio-video)
-# Key hardcoded — hosting par env set karne ki zaroorat nahi (override chaho to MUSIC_API_KEY env)
+# AnnieMusic / All-Market (song name / YouTube URL → audio/video)
+# Free key: https://api.alonexraj.shop/account  (Generate Free API Key)
+# Env: MUSIC_API_KEY=key1,key2   (comma/space se multiple keys; pehli valid use hoti hai)
+# Optional: MUSIC_API=https://api.alonexraj.shop
 MUSIC_API = os.getenv("MUSIC_API", "https://api.alonexraj.shop").strip().rstrip("/")
-MUSIC_API_KEY = (os.getenv("MUSIC_API_KEY") or os.getenv("ANNIE_API_KEY") or "").strip()
-# Pehli key fail (401/403) ho to agli apne aap lagti hai
-MUSIC_DEFAULT_KEY = "riteshpermanent_973c358b10543f3501e47e26"
-MUSIC_KEYS = list(dict.fromkeys(k for k in (MUSIC_DEFAULT_KEY, MUSIC_API_KEY) if k))
-MUSIC_API_KEY = MUSIC_KEYS[0]
+
+def _mu_parse_keys(*raw_parts):
+    """Env se keys nikaalo — comma / space / newline / | se alag. Dead default hata diya."""
+    keys = []
+    for part in raw_parts:
+        if not part:
+            continue
+        for k in re.split(r"[\s,|;]+", str(part).strip()):
+            k = k.strip().strip("\"'")
+            if k and k not in keys and k.lower() not in ("none", "null", "your_key", "xxx"):
+                keys.append(k)
+    return keys
+
+# User env keys FIRST — purani hardcoded dead key kabhi pehle mat lagao
+_MUSIC_ENV = os.getenv("MUSIC_API_KEY") or os.getenv("ANNIE_API_KEY") or os.getenv("MUSIC_KEYS") or ""
+MUSIC_KEYS = _mu_parse_keys(_MUSIC_ENV)
+# optional fallbacks only if user ne koi key set nahi ki (warna invalid key 403 loop)
+if not MUSIC_KEYS:
+    # last-resort known keys (agar koi kaam kare); invalid hone par rotate/skip
+    MUSIC_KEYS = _mu_parse_keys(os.getenv("MUSIC_FALLBACK_KEYS", ""))
+MUSIC_API_KEY = MUSIC_KEYS[0] if MUSIC_KEYS else ""
 
 def _mu_next_key(bad):
     """bad key ko list ke aakhir me bhejo, agli key chalu karo."""
     global MUSIC_API_KEY
+    if not MUSIC_KEYS:
+        return
     if bad in MUSIC_KEYS and MUSIC_KEYS[0] == bad and len(MUSIC_KEYS) > 1:
         MUSIC_KEYS.append(MUSIC_KEYS.pop(0))
         MUSIC_API_KEY = MUSIC_KEYS[0]
-        print("[MUSIC] API key fail — agli key lagayi", flush=True)
+        print(f"[MUSIC] API key fail — agli key lagayi ({MUSIC_API_KEY[:8]}…)", flush=True)
+    elif bad in MUSIC_KEYS and len(MUSIC_KEYS) == 1:
+        print("[MUSIC] Sirf ek API key hai aur woh Invalid (403). Nayi free key lo: https://api.alonexraj.shop/account", flush=True)
 
-MUSIC_LEGACY_API = os.getenv("MUSIC_LEGACY_API", "https://music-api-2-production-1d61.up.railway.app").strip().rstrip("/")
+MUSIC_LEGACY_API = os.getenv("MUSIC_LEGACY_API", "").strip().rstrip("/")  # dead railway URL hata diya; chahiye to env se set karo
 
 # ══ 📌 PINTEREST API ══
 PINTEREST_API = os.getenv("PINTEREST_API", "https://pinterest-api-bay.vercel.app/v5/pins/search").strip()
@@ -1044,39 +1066,67 @@ def _mu_parse(data, q: str, limit: int) -> list:
 
 
 async def fetch_music_search(query: str, limit: int = 15) -> dict:
-    """AnnieMusic pehle (6s), phir legacy (6s). Dono se list na mile to naam se seedha download."""
+    """AnnieMusic search. Valid MUSIC_API_KEY zaroori — free: https://api.alonexraj.shop/account"""
     q = (query or "").strip()
     if not q:
         return {"error": "Empty query"}
     error = "Koi result nahi"
-    if MUSIC_API_KEY:
-        try:
-            async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
-                for _k in list(MUSIC_KEYS):
-                    r = await client.get(f"{MUSIC_API}/search", params={"q": q, "limit": limit, "api_key": _k})
-                    if r.status_code not in (401, 403):
-                        break
-                    _mu_next_key(_k)
+    last_status = None
+    if not MUSIC_KEYS:
+        return {"error": "MUSIC_API_KEY set nahi hai. Free key lo: https://api.alonexraj.shop/account  → Generate Free API Key → env me MUSIC_API_KEY=..."}
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            for _k in list(MUSIC_KEYS):
+                # 1) query param (primary)
+                r = await client.get(f"{MUSIC_API}/search", params={"q": q, "limit": limit, "api_key": _k})
+                last_status = r.status_code
+                if r.status_code in (401, 403):
+                    # 2) header style
+                    r2 = await client.get(f"{MUSIC_API}/search", params={"q": q, "limit": limit},
+                                          headers={"X-API-Key": _k, "x-api-key": _k})
+                    last_status = r2.status_code
+                    if r2.status_code not in (401, 403):
+                        r = r2
+                    else:
+                        body = (r.text or "")[:120]
+                        print(f"[MUSIC] key invalid HTTP {r.status_code}: {body}", flush=True)
+                        _mu_next_key(_k)
+                        continue
                 if r.status_code == 200:
-                    out = _mu_parse(r.json(), q, limit)
+                    try:
+                        out = _mu_parse(r.json(), q, limit)
+                    except Exception:
+                        out = []
                     if out:
                         return {"success": True, "results": out, "query": q}
+                    error = "API 200 lekin results empty"
                 else:
-                    print(f"[MUSIC] annie search HTTP {r.status_code}")
-        except Exception as e:
-            print(f"[MUSIC] annie search: {type(e).__name__}: {e}")
-    try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            r = await client.get(f"{MUSIC_LEGACY_API}/search", params={"q": q, "limit": limit})
-            if r.status_code == 200:
-                data = r.json()
-                data = data if isinstance(data, dict) else {"results": data}
-                if data.get("results"):
-                    return data
-            else:
-                error = f"API HTTP {r.status_code}"
+                    body = (r.text or "")[:120]
+                    error = f"API {r.status_code}: {body}"
+                    print(f"[MUSIC] annie search HTTP {r.status_code}: {body}", flush=True)
+                    if r.status_code in (400, 404, 429):
+                        break
     except Exception as e:
-        error = str(e) or type(e).__name__
+        error = f"{type(e).__name__}: {e}"
+        print(f"[MUSIC] annie search: {error}", flush=True)
+    # optional legacy (sirf agar env me set ho)
+    if MUSIC_LEGACY_API:
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                r = await client.get(f"{MUSIC_LEGACY_API}/search", params={"q": q, "limit": limit})
+                if r.status_code == 200:
+                    data = r.json()
+                    data = data if isinstance(data, dict) else {"results": data}
+                    if data.get("results"):
+                        return data
+                else:
+                    error = f"Legacy API HTTP {r.status_code}"
+        except Exception as e:
+            error = str(e) or type(e).__name__
+    # Invalid keys → clear message (fake success mat do, warna download pe 403 aata hai)
+    if last_status in (401, 403) or "Invalid API key" in str(error):
+        return {"error": "Invalid API key (403). Nayi free key banao: https://api.alonexraj.shop/account  phir hosting env me MUSIC_API_KEY=<key> set karo / restart."}
+    # Naam se seedha download attempt (search list na mile to bhi play try ho)
     if MUSIC_API_KEY:
         return {"success": True, "query": q, "results": [{
             "id": f"annie:{q}", "title": q, "channel": "AnnieMusic 🎵", "duration": 0, "url": q, "source": "annie"}]}
@@ -1201,15 +1251,17 @@ async def music_fetch_file(vid, query_hint: str = ""):
     vid = (vid or "").strip()
     last = "download fail"
     urls = []
-    if MUSIC_API_KEY:
+    if MUSIC_KEYS:
         annie_q = query_hint or (vid[6:] if vid.startswith("annie:") else vid)
         if annie_q:
             for _k in list(MUSIC_KEYS):
                 urls.append((f"{MUSIC_API}/download", {"url": annie_q, "type": "audio", "api_key": _k}))
-    if vid and not str(vid).startswith("annie:"):
+    if MUSIC_LEGACY_API and vid and not str(vid).startswith("annie:"):
         urls.append((f"{MUSIC_LEGACY_API}/download", {"id": vid}))
     if not urls:
-        raise MusicFetchError("MUSIC_API_KEY set nahi hai / invalid id")
+        raise MusicFetchError(
+            "MUSIC_API_KEY set nahi hai. Free key: https://api.alonexraj.shop/account → Generate → env MUSIC_API_KEY=... set karke restart"
+        )
 
     for base, params in urls:
         for attempt in range(2):
@@ -1229,6 +1281,12 @@ async def music_fetch_file(vid, query_hint: str = ""):
                                 last = f"API {r.status_code}: {body[:80]}"
                             if r.status_code in (401, 403) and params.get("api_key"):
                                 _mu_next_key(params["api_key"])
+                                if "invalid" in body.lower() or "api key" in body.lower():
+                                    last = (
+                                        f"API 403: Invalid API key. "
+                                        "Nayi free key: https://api.alonexraj.shop/account "
+                                        "→ Generate Free API Key → MUSIC_API_KEY env set → restart"
+                                    )
                             if r.status_code in (400, 401, 403, 404):
                                 break
                             await asyncio.sleep(2)
