@@ -1,10 +1,3 @@
-# FIX: repo ki logging.py Python ki asli "logging" library ko chhupa rahi thi
-import sys as _fix_sys, os as _fix_os
-_fix_dir = _fix_os.path.dirname(_fix_os.path.abspath(__file__))
-_fix_path = list(_fix_sys.path)
-_fix_sys.path = [p for p in _fix_sys.path if _fix_os.path.abspath(p or ".") != _fix_dir]
-import logging, logging.handlers
-_fix_sys.path = _fix_path
 import asyncio, html, json, random, time, os, datetime, re, math, tempfile, shutil, uuid
 
 # ═══════════════════════════════════════════════════
@@ -302,6 +295,19 @@ VERSION   = "v48 ✨ Gaali-Mute-Buttons + AutoReply-Both + Fast-Restart"
 # Hosting env me set karo: MUSIC_API_KEY=your_key
 MUSIC_API = os.getenv("MUSIC_API", "https://api.alonexraj.shop").strip().rstrip("/")
 MUSIC_API_KEY = (os.getenv("MUSIC_API_KEY") or os.getenv("ANNIE_API_KEY") or "").strip()
+# Pehli key fail (401/403) ho to agli apne aap lagti hai
+MUSIC_BACKUP_KEY = "ANNIE-c1bcfd5417bad302e95ffb10"
+MUSIC_KEYS = list(dict.fromkeys(k for k in (MUSIC_API_KEY, MUSIC_BACKUP_KEY) if k))
+MUSIC_API_KEY = MUSIC_KEYS[0]
+
+def _mu_next_key(bad):
+    """bad key ko list ke aakhir me bhejo, agli key chalu karo."""
+    global MUSIC_API_KEY
+    if bad in MUSIC_KEYS and MUSIC_KEYS[0] == bad and len(MUSIC_KEYS) > 1:
+        MUSIC_KEYS.append(MUSIC_KEYS.pop(0))
+        MUSIC_API_KEY = MUSIC_KEYS[0]
+        print("[MUSIC] API key fail — agli key lagayi", flush=True)
+
 MUSIC_LEGACY_API = os.getenv("MUSIC_LEGACY_API", "https://music-api-2-production-1d61.up.railway.app").strip().rstrip("/")
 
 # ══ 📌 PINTEREST API ══
@@ -1013,10 +1019,14 @@ async def fetch_music_search(query: str, limit: int = 15) -> dict:
     if MUSIC_API_KEY:
         try:
             async with httpx.AsyncClient(timeout=25.0) as client:
-                r = await client.get(
-                    f"{MUSIC_API}/search",
-                    params={"q": q, "limit": limit, "api_key": MUSIC_API_KEY},
-                )
+                for _k in list(MUSIC_KEYS):
+                    r = await client.get(
+                        f"{MUSIC_API}/search",
+                        params={"q": q, "limit": limit, "api_key": _k},
+                    )
+                    if r.status_code not in (401, 403):
+                        break
+                    _mu_next_key(_k)
                 if r.status_code == 200:
                     data = r.json()
                     # normalize shapes: {results:[...]} or {data:[...]} or list
@@ -1197,7 +1207,8 @@ async def music_fetch_file(vid, query_hint: str = ""):
     if MUSIC_API_KEY:
         annie_q = query_hint or (vid[6:] if vid.startswith("annie:") else vid)
         if annie_q:
-            urls.append((f"{MUSIC_API}/download", {"url": annie_q, "type": "audio", "api_key": MUSIC_API_KEY}))
+            for _k in list(MUSIC_KEYS):
+                urls.append((f"{MUSIC_API}/download", {"url": annie_q, "type": "audio", "api_key": _k}))
     if vid and not str(vid).startswith("annie:"):
         urls.append((f"{MUSIC_LEGACY_API}/download", {"id": vid}))
     if not urls:
@@ -1219,6 +1230,8 @@ async def music_fetch_file(vid, query_hint: str = ""):
                                 pass
                             if body:
                                 last = f"API {r.status_code}: {body[:80]}"
+                            if r.status_code in (401, 403) and params.get("api_key"):
+                                _mu_next_key(params["api_key"])
                             if r.status_code in (400, 401, 403, 404):
                                 break
                             await asyncio.sleep(2)
@@ -1227,6 +1240,8 @@ async def music_fetch_file(vid, query_hint: str = ""):
                         if ct in ("application/json", "text/html", "text/plain"):
                             body = (await r.aread())[:200].decode("utf-8", "ignore")
                             last = f"API error: {body[:80]}"
+                            if "api key" in body.lower() and params.get("api_key"):
+                                _mu_next_key(params["api_key"])
                             break
                         try:
                             cl = int(r.headers.get("content-length") or 0)
@@ -4369,11 +4384,15 @@ _WB_FILE = os.path.join(tempfile.gettempdir(), "welcome_banner_" + _hl.md5(WELCO
 _WB_CACHE = {"b": None}  # dead flag auto-clears when URL/hash changes (new process / new file)
 _WB_DEFAULT = {"cx": 0.835, "cy": 0.565, "r": 0.265, "text": True, "fs": 0.044, "dx": 0.0, "dy": 0.0,
                # Name / ID / Username ke dabbon ki jagah (banner ke % me): y = line ka beech, x = likhna kahan se shuru, rx = kahan tak
-               "ry": [0.590, 0.699, 0.819], "lx": [0.312, 0.268, 0.387], "rx": 0.527}     # gol frame: x%, y% (width/height ka), radius (height ka %)
+               "ry": [0.468, 0.652, 0.833], "lx": [0.170, 0.128, 0.220], "rx": 0.505}     # gol frame: x%, y% (width/height ka), radius (height ka %)
 
 
 def _wb_cfg():
-    d = dict(_WB_DEFAULT); d.update(DB.get("welcome_circle") or {}); return d
+    d = dict(_WB_DEFAULT); d.update(DB.get("welcome_circle") or {})
+    # DB me purani (galat) jagah save ho to nayi wali lo
+    for k, old in (("ry", [0.590, 0.699, 0.819]), ("lx", [0.312, 0.268, 0.387]), ("rx", 0.527)):
+        if d.get(k) == old: d[k] = _WB_DEFAULT[k]
+    return d
 
 
 _WB_CUSTOM = os.path.join(tempfile.gettempdir(), "welcome_banner_custom.png")
@@ -15319,7 +15338,7 @@ _WD_RETRY: dict = {}
 async def _ub_watchdog():
     """Offline accounts reconnect. Session-death (duplicated/revoked) => auto-logout us account ka;
     dobara tabhi jab user /login ya /idclone kare — infinite reconnect fight nahi."""
-    await asyncio.sleep(30)
+    await asyncio.sleep(30 + UB_BOOT_DELAY)
     while True:
         try:
             for key, c in _ub_all_clients():
@@ -16394,6 +16413,16 @@ async def _ub_extras_start(app=None):
             print(f"[USERBOT] extra {key} start fail: {type(e).__name__}: {e}")
 
 
+# Render deploy ke waqt purana instance kuch der tak chalta rehta hai — tab tak userbot connect mat karo
+UB_BOOT_DELAY = int(os.getenv("UB_BOOT_DELAY") or (120 if os.getenv("RENDER") else 0))
+
+async def _ub_delayed_start(app):
+    if UB_BOOT_DELAY:
+        print(f"[USERBOT] {UB_BOOT_DELAY}s ruk kar start hoga (purana instance band hone do)", flush=True)
+        await asyncio.sleep(UB_BOOT_DELAY)
+    await userbot_start(app)
+
+
 async def userbot_start(app, force=False):
     await _userbot_start_main(app, force)
     if UB_ENABLED: await _ub_extras_start(app)
@@ -16698,7 +16727,7 @@ async def post_init(app):
         if UB_AUTOSPAWN:
             _bg(_spawn_userbot_process())
     else:
-        _bg(userbot_start(app))   # 👤 tumhari apni ID par AI chat (optional)
+        _bg(_ub_delayed_start(app))   # 👤 tumhari apni ID par AI chat (optional)
         _bg(_ub_watchdog())       # ♻️ account offline ho to apne aap dobara chalu
     _bg(_web_start())         # 🌐 string-session website
     _bg(_load_monitor_loop(app))  # 🧹 silent memory cleanup (koi report nahi)
