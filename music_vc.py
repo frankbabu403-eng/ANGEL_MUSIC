@@ -143,9 +143,25 @@ def track(item, by):
 
 
 async def search(q, by):
+    """API search + Annie direct-name fallback. Kabhi empty list mat chhodo agar key set hai."""
     data = await M.fetch_music_search(q, 10)
+    if not isinstance(data, dict):
+        data = {}
     res = data.get("results") or data.get("data") or []
-    return [track(x, by) for x in res if isinstance(x, dict)]
+    out = [track(x, by) for x in res if isinstance(x, dict)]
+    if out:
+        return out
+    # Search list nahi mili — song name se seedha play (Annie /download url=NAME)
+    if getattr(M, "MUSIC_API_KEY", None) or getattr(M, "MUSIC_KEYS", None):
+        return [track({
+            "id": f"annie:{q}",
+            "title": q,
+            "channel": "AnnieMusic 🎵",
+            "duration": 0,
+            "url": q,
+            "source": "annie",
+        }, by)]
+    return []
 
 
 async def download(t):
@@ -406,7 +422,15 @@ async def cmd_play(update, context):
     if err:
         await note.edit_text(f"❌ {str(err)[:150] or type(err).__name__}"); return
     if not found:
-        await note.edit_text("❌ Ye gaana nahi mila. Naam ke saath singer bhi likho."); return
+        await note.edit_text(
+            "❌ <b>Ye gaana nahi mila.</b>\n"
+            "Naam ke saath singer bhi likho.\n"
+            "Example: <code>/play Kesariya Arijit Singh</code>\n\n"
+            "Agar phir bhi fail ho: env me <b>MUSIC_API_KEY</b> set karo "
+            "(https://api.alonexraj.shop/account → Generate → restart)",
+            parse_mode="HTML",
+        )
+        return
     try: await note.edit_text(f"✅ Mil gaya: {found[0]['title'][:80]}\n⏳ Load ho raha hai...")
     except Exception: pass
     s = st(chat.id); s["bot"] = context.bot

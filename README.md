@@ -1,28 +1,39 @@
-# Aiko Telegram Bot (main bot + clone bots + userbot + VC)
+# ARU Chatbot — Telegram Bot (Music + VC + Clones)
 
-## Local / VPS / Wispbyte
+All-in-one Telegram bot: music search/download, group voice chat, clone bots, AI chat, tools.
+
+## Quick start (Local / VPS)
 ```bash
-pip install -r requirements.txt     # ffmpeg bhi install ho (VC ke liye)
-cp .env.example .env                # values bharo
+pip install -r requirements.txt   # system me ffmpeg bhi chahiye (VC ke liye)
+cp .env.example .env              # values bharo
+# BOT_TOKEN zaroori; MUSIC_API_KEY recommended
 export $(grep -v '^#' .env | xargs)
 python main.py
 ```
-Wispbyte: Startup file `main.py`, Python 3.11, Environment me `BOT_TOKEN` set karo.
 
 ## Render (Docker)
-1. Is repo ko GitHub pe push karo.
-2. Render -> New -> Blueprint -> repo choose (render.yaml auto padh lega).
-3. Environment me `BOT_TOKEN` (+ `TG_API_ID`, `TG_API_HASH`, API keys) daalo.
-4. Deploy. Health check: `/health`. Bot ka built-in web server Render ka `PORT` khud use karta hai.
-5. Data (DB, userbot sessions) ke liye Disk `/data` (render.yaml me hai, paid plan). Free plan me
-   disk nahi hota — restart par DB reset ho jata hai.
+1. Repo GitHub pe push karo.
+2. Render → New → Blueprint → `render.yaml` auto pick.
+3. Env: `BOT_TOKEN` (+ `TG_API_ID`, `TG_API_HASH`, `MUSIC_API_KEY`, …).
+4. Deploy. Health: `/health`. Data disk: `/data` (paid plan).
 
-## Env vars
-| Name | Kaam |
-|---|---|
-| BOT_TOKEN | Zaroori — BotFather token |
-| DATA_DIR | DB/logs ka folder (Render me `/data`) |
-| TG_API_ID / TG_API_HASH | Userbot / string session |
-| MISSTU_API_KEY, GEMINI_KEYS | AI chat |
-| MUSIC_API_KEY | Music API |
-| SESSION_SITE_URL | Public URL (Render par auto `RENDER_EXTERNAL_URL`) |
+## Environment
+| Variable | Required | Description |
+|---|---|---|
+| `BOT_TOKEN` | ✅ | BotFather token |
+| `MUSIC_API_KEY` | recommended | [alonexraj free key](https://api.alonexraj.shop/account) — comma se multiple |
+| `TG_API_ID` / `TG_API_HASH` | VC / userbot | my.telegram.org |
+| `ASSISTANT_SESSION` | VC | Telethon string session |
+| `DATA_DIR` | — | DB path (Render: `/data`) |
+| `MISSTU_API_KEY` / `GEMINI_KEYS` | — | AI chat |
+| `SESSION_SITE_URL` | — | Public URL (Render auto) |
+
+## Music tips
+- Search: `/music Kesariya` ya `/play Kesariya Arijit Singh`
+- Agar **“Ye gaana nahi mila”** aaye → **naam + singer** likho (zyada accurate results).
+- Key invalid / 403 → nayi free key generate karke `MUSIC_API_KEY` set + restart.
+
+## Files
+- `main.py` — main bot + web + music download
+- `music_vc.py` — group VC player (`/play`, queue, autoplay)
+- `Dockerfile` / `render.yaml` / `Procfile` — deploy helpers
