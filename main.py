@@ -1100,6 +1100,10 @@ async def fetch_music_search(query: str, limit: int = 15) -> dict:
                 # 1) query param (primary)
                 r = await client.get(f"{MUSIC_API}/search", params={"q": q, "limit": limit, "api_key": _k})
                 last_status = r.status_code
+                if r.status_code == 429:           # limit khatam -> agli key
+                    error = "API 429: key ki limit khatam"
+                    _mu_next_key(_k)
+                    continue
                 if r.status_code in (401, 403):
                     # 2) header style
                     r2 = await client.get(
@@ -1113,10 +1117,9 @@ async def fetch_music_search(query: str, limit: int = 15) -> dict:
                     else:
                         body = (r.text or "")[:120]
                         print(f"[MUSIC] search key HTTP {r.status_code}: {body}", flush=True)
-                        # Search endpoint key reject kare to bhi /download kaam kar sakta hai —
-                        # yahan key rotate mat karo; download pe fail hone do.
                         error = f"API {r.status_code}: {body}"
-                        break
+                        _mu_next_key(_k)          # agli key try karo
+                        continue
                 if r.status_code == 200:
                     try:
                         out = _mu_parse(r.json(), q, limit)
@@ -1131,7 +1134,7 @@ async def fetch_music_search(query: str, limit: int = 15) -> dict:
                     error = f"API {r.status_code}: {body}"
                     print(f"[MUSIC] annie search HTTP {r.status_code}: {body}", flush=True)
                     # /search public nahi / 404 / 405 → direct name play
-                    if r.status_code in (400, 404, 405, 429, 501, 502, 503):
+                    if r.status_code in (400, 404, 405, 501, 502, 503):
                         break
     except Exception as e:
         error = f"{type(e).__name__}: {e}"
@@ -1314,7 +1317,9 @@ async def music_fetch_file(vid, query_hint: str = ""):
                                         "Nayi free key: https://api.alonexraj.shop/account "
                                         "→ Generate Free API Key → MUSIC_API_KEY env set → restart"
                                     )
-                            if r.status_code in (400, 401, 403, 404):
+                            if r.status_code == 429 and params.get("api_key"):
+                                _mu_next_key(params["api_key"])
+                            if r.status_code in (400, 401, 403, 404, 429):
                                 break
                             await asyncio.sleep(2)
                             continue
@@ -1322,7 +1327,7 @@ async def music_fetch_file(vid, query_hint: str = ""):
                         if ct in ("application/json", "text/html", "text/plain"):
                             body = (await r.aread())[:200].decode("utf-8", "ignore")
                             last = f"API error: {body[:80]}"
-                            if "api key" in body.lower() and params.get("api_key"):
+                            if any(x in body.lower() for x in ("api key", "api_key", "limit", "quota")) and params.get("api_key"):
                                 _mu_next_key(params["api_key"])
                             break
                         try:
@@ -1487,6 +1492,7 @@ async def music_deliver(bot, chat_id, r, idx=0, total=0, note=None):
             return None
         except MusicFetchError as e:
             if e.kind != "too_big": return str(e)[:60]
+            if "api_key=" in url: return "file bahut badi hai"   # API key wala link group me mat bhejo
             try:
                 await bot.send_message(chat_id, box("BADI FILE",
                     f"🎵 <b>{html.escape(title[:70])}</b>\n\n📦 Ye file Telegram ki upload limit se badi hai, "
@@ -16745,6 +16751,14 @@ async def _keep_alive(app):
         try:
             n += 1
             await app.bot.get_me()
+            # Render free service 15 min bina HTTP traffic ke so jata hai (SIGTERM) -> khud ko ping
+            _pub = (os.getenv("RENDER_EXTERNAL_URL") or os.getenv("SELF_PING_URL") or "").strip().rstrip("/")
+            if _pub:
+                try:
+                    async with httpx.AsyncClient(timeout=15) as _hc:
+                        await _hc.get(_pub + "/health")
+                except Exception as e:
+                    print(f"[KEEPALIVE] self-ping: {type(e).__name__}", flush=True)
             if fail_streak:
                 print(f"[KEEPALIVE] recovered after {fail_streak} fails")
             fail_streak = 0

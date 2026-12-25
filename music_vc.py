@@ -195,12 +195,17 @@ async def card(t):
     if t["thumb"]:
         try:
             async with httpx.AsyncClient(timeout=6, follow_redirects=True) as h:
-                raw = (await h.get(t["thumb"])).content
+                r = await h.get(t["thumb"])
+                if r.status_code == 200: raw = r.content
         except Exception: pass
 
     def draw():
+        nonlocal raw
         try: art = Image.open(io.BytesIO(raw)).convert("RGB")
-        except Exception: art = Image.new("RGB", (800, 800), (90, 40, 140))
+        except Exception: raw, art = None, Image.new("RGB", (800, 800), (90, 40, 140))
+        if raw:
+            out = io.BytesIO(); ImageOps.fit(art, (1280, 720)).save(out, "JPEG", quality=90); out.seek(0)
+            return out
         bg = ImageOps.fit(art, (1280, 720)).filter(ImageFilter.GaussianBlur(24)).point(lambda p: p * 0.45)
         cover = ImageOps.fit(art, (460, 460))
         mask = Image.new("L", (460, 460), 0)
@@ -247,30 +252,37 @@ def progress_bar(pos, dur, width=16):
 
 
 def caption(s):
-    t = s["cur"]; dur = t["dur"] or 0; pos = min(position(s), dur) if dur else position(s)
-    bar = progress_bar(pos, dur, 16)
-    pct = int(100 * pos / dur) if dur else 0
-    status = ""
-    if s.get("paused"): status += "\n⏸ <b>Paused</b>"
-    if s.get("muted"): status += "\n🔇 <b>Muted</b>"
+    t = s["cur"]
+    title = html.escape(t["title"][:60])
+    if t["url"].startswith("https://"):
+        title = f'<a href="{html.escape(t["url"])}">{title}</a>'
+    dur = f"{clock(t['dur'])} ᴍɪɴᴜᴛᴇs" if t["dur"] else "ʟɪᴠᴇ"
     return (
-        f"🎵 <b>{html.escape(t['title'][:90])}</b>\n"
-        f"🎤 {html.escape(t['artist'][:50])}\n"
-        f"🙋 Request by: {html.escape(t['by'][:40])}\n\n"
-        f"<code>{clock(pos)}  {bar}  {clock(dur) if dur else '--:--'}</code>\n"
-        f"📊 Progress: <b>{pct}%</b>  •  ⏱ {clock(pos)} / {clock(dur) if dur else 'LIVE'}\n\n"
-        f"🎧 Played: <b>{s['count']}</b>  •  📜 Queue: <b>{len(s['q'])}</b>\n"
-        f"🔁 Autoplay: <b>{'ON ✅' if s['auto'] else 'OFF ❌'}</b> ({s['lang'].title()})"
-        + status
+        "<b>➲ sᴛᴀʀᴛᴇᴅ sᴛʀᴇᴀᴍɪɴɢ |</b>\n"
+        f"<blockquote>❍ <b>ᴛɪᴛʟᴇ :</b> {title}\n"
+        f"❍ <b>ᴅᴜʀᴀᴛɪᴏɴ :</b> {dur}\n"
+        f"❍ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :</b> {html.escape(t['by'][:40])}</blockquote>\n"
+        f"<blockquote>⚡ <b>ᴍᴀᴅᴇ ʙʏ :</b> {M.DEVELOPER}</blockquote>"
     )
 
 
+def seek_bar(pos, dur, width=10):
+    if not dur:
+        return f"{clock(pos)} ─────♬ ʟɪᴠᴇ"
+    n = int(round(max(0.0, min(1.0, pos / dur)) * width))
+    return f"{clock(pos)} {'━' * n}♬{'─' * (width - n)} {clock(dur)}"
+
+
 def buttons(s):
-    b = lambda text, k: M.IKB(text, callback_data=f"mp:{k}")
+    b = lambda text, k, style: M.CBTN(text, callback_data=f"mp:{k}", style=style)
+    dur = s["cur"]["dur"] if s["cur"] else 0
+    pos = min(position(s), dur) if dur else position(s)
     return InlineKeyboardMarkup([
-        [b("▶️ Play" if s["paused"] else "⏸ Pause", "pause"), b("⏭ Skip", "skip"), b("⏹ Stop", "stop")],
-        [b("🔊 Unmute" if s["muted"] else "🔇 Mute", "mute"), b(f"🔁 Autoplay {'✅' if s['auto'] else '❌'}", "auto")],
-        [b("📜 Queue", "queue"), b("❌ Close", "close")]])
+        [b(seek_bar(pos, dur), "noop", "primary")],
+        [b("▷", "resume", "success"), b("II", "pause", "primary"), b("↻", "replay", "primary"),
+         b("⏭", "skip", "primary"), b("▢", "stop", "danger")],
+        [b(f"🔁 ᴀᴜᴛᴏᴘʟᴀʏ : {'ᴏɴ ✅' if s['auto'] else 'ᴏғғ ❌'}", "auto", "success")],
+        [b("✘ ᴄʟᴏsᴇ ✘", "close", "danger")]])
 
 
 async def refresh_card(cid):
@@ -388,7 +400,13 @@ async def control(cid, key):
         await advance(cid, s["gen"]); return "⏭ Skip"
     if key == "stop":
         await stop(cid); return "⏹ Band kar diya"
-    if key == "pause":
+    if key == "replay":
+        from pytgcalls.types import MediaStream
+        path = await download(s["cur"])
+        s["start"] = time.time(); s["elapsed"] = 0; s["paused"] = False; s["muted"] = False
+        await A["call"].play(cid, MediaStream(path, video_flags=MediaStream.Flags.IGNORE))
+        await refresh_card(cid); return "↻ Dobara shuru"
+    if key == "toggle":
         if s["paused"]:
             await call_do(("resume", "resume_stream"), cid); s["start"] = time.time(); s["paused"] = False
         else:
@@ -459,7 +477,7 @@ async def skip(cid, name):
 async def cmd_control(update, context):
     msg, cid = update.effective_message, update.effective_chat.id
     name = msg.text.split()[0][1:].split("@")[0].lower()
-    key = {"skip": "skip", "next": "skip", "stop": "stop", "end": "stop", "pause": "pause", "resume": "pause",
+    key = {"skip": "skip", "next": "skip", "stop": "stop", "end": "stop", "pause": "toggle", "resume": "toggle",
            "vcmute": "mute", "vcunmute": "mute", "autoplay": "auto", "queue": "queue"}[name]
     s = st(cid); s["bot"] = context.bot
     if (name == "resume" and not s["paused"]) or (name == "pause" and s["paused"]) \
@@ -503,6 +521,8 @@ async def cmd_restart(update, context):
 async def on_button(update, context):
     q = update.callback_query
     chat, key = q.message.chat, q.data[3:]
+    if key == "noop":
+        await q.answer(); return
     if key != "queue" and not await M._is_group_admin(context, chat, q.from_user.id):
         await q.answer("Sirf group admin", show_alert=True); return
     try:
@@ -517,6 +537,10 @@ async def on_button(update, context):
         s = st(chat.id); s["bot"] = context.bot
         if key == "skip":
             await q.answer("⏭ Skip"); await skip(chat.id, q.from_user.first_name or "Admin"); return
+        if key in ("pause", "resume"):
+            if (key == "pause") == s["paused"]:
+                await q.answer("👍 Pehle se hi aisa hai"); return
+            key = "toggle"
         await q.answer((await control(chat.id, key))[:190], show_alert=key == "queue")
     except Exception as e:
         print(f"[MUSIC-VC] button: {type(e).__name__}: {e}")
