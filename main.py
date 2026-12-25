@@ -1,3 +1,10 @@
+# FIX: repo ki logging.py Python ki asli "logging" library ko chhupa rahi thi
+import sys as _fix_sys, os as _fix_os
+_fix_dir = _fix_os.path.dirname(_fix_os.path.abspath(__file__))
+_fix_path = list(_fix_sys.path)
+_fix_sys.path = [p for p in _fix_sys.path if _fix_os.path.abspath(p or ".") != _fix_dir]
+import logging, logging.handlers
+_fix_sys.path = _fix_path
 import asyncio, html, json, random, time, os, datetime, re, math, tempfile, shutil, uuid
 
 # ═══════════════════════════════════════════════════
