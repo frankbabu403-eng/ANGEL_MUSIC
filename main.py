@@ -291,12 +291,12 @@ BOT_USERNAME = "ARU_CHATBOT"
 VERSION   = "v48 ✨ Gaali-Mute-Buttons + AutoReply-Both + Fast-Restart"
 
 # ══ 🎵 MUSIC API ══
-# AnnieMusic API (song name / YouTube URL / movie audio-video)
-# Hosting env me set karo: MUSIC_API_KEY=your_key
+# All-Market / AnnieMusic API (song name / YouTube URL / movie audio-video)
+# Key hardcoded — hosting par env set karne ki zaroorat nahi (override chaho to MUSIC_API_KEY env)
 MUSIC_API = os.getenv("MUSIC_API", "https://api.alonexraj.shop").strip().rstrip("/")
 MUSIC_API_KEY = (os.getenv("MUSIC_API_KEY") or os.getenv("ANNIE_API_KEY") or "").strip()
 # Pehli key fail (401/403) ho to agli apne aap lagti hai
-MUSIC_DEFAULT_KEY = "ANNIE-69b929f18b95492e97304495"
+MUSIC_DEFAULT_KEY = "riteshpermanent_973c358b10543f3501e47e26"
 MUSIC_KEYS = list(dict.fromkeys(k for k in (MUSIC_DEFAULT_KEY, MUSIC_API_KEY) if k))
 MUSIC_API_KEY = MUSIC_KEYS[0]
 

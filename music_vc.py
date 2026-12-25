@@ -214,15 +214,39 @@ def position(s):
     return s["elapsed"] + (0 if s["paused"] else time.time() - s["start"])
 
 
+def progress_bar(pos, dur, width=16):
+    """Colorful unicode progress bar — kitna baja, kitna baki."""
+    if not dur or dur <= 0:
+        return "🟣" + "・" * (width - 1)
+    pct = max(0.0, min(1.0, pos / dur))
+    filled = int(round(pct * width))
+    # gradient-ish: filled = solid, tip = ball, rest = dots
+    if filled <= 0:
+        bar = "⚪" + "・" * (width - 1)
+    elif filled >= width:
+        bar = "🟢" * width
+    else:
+        bar = "🟢" * max(0, filled - 1) + "🔵" + "・" * (width - filled)
+    return bar
+
+
 def caption(s):
     t = s["cur"]; dur = t["dur"] or 0; pos = min(position(s), dur) if dur else position(s)
-    i = int(14 * pos / dur) if dur else 0
-    bar = "▬" * min(i, 13) + "🔘" + "▬" * max(13 - i, 0)
-    return (f"🎶 <b>{html.escape(t['title'][:90])}</b>\n👤 {html.escape(t['artist'][:50])}\n"
-            f"🙋 Request: {html.escape(t['by'][:40])}\n\n<code>{clock(pos)} {bar} {clock(dur) if dur else '--:--'}</code>\n\n"
-            f"🎧 Gaane baje: <b>{s['count']}</b>  •  📜 Queue: <b>{len(s['q'])}</b>\n"
-            f"🔁 Autoplay: <b>{'ON' if s['auto'] else 'OFF'}</b> ({s['lang'].title()})"
-            + ("\n⏸ <b>Paused</b>" if s["paused"] else "") + ("\n🔇 <b>Muted</b>" if s["muted"] else ""))
+    bar = progress_bar(pos, dur, 16)
+    pct = int(100 * pos / dur) if dur else 0
+    status = ""
+    if s.get("paused"): status += "\n⏸ <b>Paused</b>"
+    if s.get("muted"): status += "\n🔇 <b>Muted</b>"
+    return (
+        f"🎵 <b>{html.escape(t['title'][:90])}</b>\n"
+        f"🎤 {html.escape(t['artist'][:50])}\n"
+        f"🙋 Request by: {html.escape(t['by'][:40])}\n\n"
+        f"<code>{clock(pos)}  {bar}  {clock(dur) if dur else '--:--'}</code>\n"
+        f"📊 Progress: <b>{pct}%</b>  •  ⏱ {clock(pos)} / {clock(dur) if dur else 'LIVE'}\n\n"
+        f"🎧 Played: <b>{s['count']}</b>  •  📜 Queue: <b>{len(s['q'])}</b>\n"
+        f"🔁 Autoplay: <b>{'ON ✅' if s['auto'] else 'OFF ❌'}</b> ({s['lang'].title()})"
+        + status
+    )
 
 
 def buttons(s):
@@ -243,7 +267,7 @@ async def refresh_card(cid):
 async def ticker(cid, gen):
     s = st(cid)
     while s["gen"] == gen and s["cur"]:
-        await asyncio.sleep(20)
+        await asyncio.sleep(12)
         if s["paused"]: continue
         dur = s["cur"]["dur"] if s["cur"] else 0
         if dur and position(s) > dur + 8:          # stream-end event miss ho jaye to
