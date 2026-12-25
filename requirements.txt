@@ -1,39 +1,6 @@
-# Core
-pyrogram>=2.0.106
-tgcrypto
-py-tgcalls==0.9.7
-python-dotenv
-aiohttp
-aiofiles
-asyncio
-motor
-pymongo
-dnspython
-
-# Media / download
-yt-dlp
-youtube-search-python
-py-yt
-Pillow
-numpy
-ffmpeg-python
-
-# Utils
-requests
-httpx
-beautifulsoup4
-python-dateutil
-psutil
-gitpython
-heroku3
-flask
-gunicorn
-
-# Optional / plugins
-gTTS
-pyfiglet
-qrcode
-speedtest-cli
-wikipedia
-pytz
-uvloop; sys_platform != "win32"
+python-telegram-bot>=21,<23
+httpx>=0.27,<1
+telethon>=1.36
+pillow>=10
+py-tgcalls>=2.0,<3
+edge-tts>=6.1

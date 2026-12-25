@@ -1,1 +1,1 @@
-web: python3 -m RUHIMUSIC
+web: python main.py

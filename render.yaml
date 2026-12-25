@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: aiko-telegram-bot
+    runtime: docker
+    plan: starter            # Disk chahiye to paid plan; free me data restart pe ud jata hai
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: BOT_TOKEN
+        sync: false          # Render dashboard me daalo (BotFather token)
+      - key: DATA_DIR
+        value: /data
+      - key: TG_API_ID
+        sync: false
+      - key: TG_API_HASH
+        sync: false
+      - key: MISSTU_API_KEY
+        sync: false
+      - key: GEMINI_KEYS
+        sync: false
+      - key: ASSISTANT_SESSION
+        sync: false
+      - key: MUSIC_API_KEY
+        sync: false
+    disk:
+      name: botdata
+      mountPath: /data
+      sizeGB: 1
