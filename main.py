@@ -296,8 +296,8 @@ VERSION   = "v48 ✨ Gaali-Mute-Buttons + AutoReply-Both + Fast-Restart"
 MUSIC_API = os.getenv("MUSIC_API", "https://api.alonexraj.shop").strip().rstrip("/")
 MUSIC_API_KEY = (os.getenv("MUSIC_API_KEY") or os.getenv("ANNIE_API_KEY") or "").strip()
 # Pehli key fail (401/403) ho to agli apne aap lagti hai
-MUSIC_BACKUP_KEY = "ANNIE-c1bcfd5417bad302e95ffb10"
-MUSIC_KEYS = list(dict.fromkeys(k for k in (MUSIC_API_KEY, MUSIC_BACKUP_KEY) if k))
+MUSIC_DEFAULT_KEY = "ANNIE-69b929f18b95492e97304495"
+MUSIC_KEYS = list(dict.fromkeys(k for k in (MUSIC_DEFAULT_KEY, MUSIC_API_KEY) if k))
 MUSIC_API_KEY = MUSIC_KEYS[0]
 
 def _mu_next_key(bad):
@@ -1008,82 +1008,79 @@ def add_xp(uid, amount):
 # ═══════════════════════════════════════════════════
 #  🎵 MUSIC API — HELPERS
 # ═══════════════════════════════════════════════════
+def _mu_secs(v) -> int:
+    """Duration kisi bhi format me ho (215, "215.4", "3:35", "1:02:03") -> seconds. Galat ho to 0."""
+    try:
+        n = 0.0
+        for part in str(v or 0).strip().split(":"): n = n * 60 + float(part)
+        return int(n)
+    except (ValueError, OverflowError):
+        return 0
+
+
+def _mu_parse(data, q: str, limit: int) -> list:
+    """Annie ka jawab list / {results|data|songs: list ya dict} -- sab shapes."""
+    res = data
+    for _ in range(3):
+        if not isinstance(res, dict): break
+        nxt = res.get("results") or res.get("data") or res.get("songs") or res.get("result")
+        if nxt is None:
+            res = [res] if (res.get("title") or res.get("name")) else []
+        else:
+            res = nxt
+    out = []
+    for i, item in enumerate(res[:limit] if isinstance(res, list) else []):
+        if not isinstance(item, dict): continue
+        out.append({
+            "id": str(item.get("id") or item.get("video_id") or item.get("url") or f"annie:{q}:{i}"),
+            "title": str(item.get("title") or item.get("name") or q),
+            "channel": str(item.get("channel") or item.get("artist") or item.get("uploader") or "AnnieMusic"),
+            "duration": _mu_secs(item.get("duration") or item.get("length")),
+            "url": item.get("url") or item.get("link") or q,
+            "thumb": item.get("thumbnail") or item.get("thumb"),
+            "source": "annie",
+        })
+    return out
+
+
 async def fetch_music_search(query: str, limit: int = 15) -> dict:
-    """AnnieMusic primary + legacy search fallback.
-    Annie: /search?q=...  (if available) else single-result download-by-name.
-    """
+    """AnnieMusic pehle (6s), phir legacy (6s). Dono se list na mile to naam se seedha download."""
     q = (query or "").strip()
     if not q:
         return {"error": "Empty query"}
-    # 1) Annie search (when key set)
+    error = "Koi result nahi"
     if MUSIC_API_KEY:
         try:
-            async with httpx.AsyncClient(timeout=25.0) as client:
+            async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
                 for _k in list(MUSIC_KEYS):
-                    r = await client.get(
-                        f"{MUSIC_API}/search",
-                        params={"q": q, "limit": limit, "api_key": _k},
-                    )
+                    r = await client.get(f"{MUSIC_API}/search", params={"q": q, "limit": limit, "api_key": _k})
                     if r.status_code not in (401, 403):
                         break
                     _mu_next_key(_k)
                 if r.status_code == 200:
-                    data = r.json()
-                    # normalize shapes: {results:[...]} or {data:[...]} or list
-                    if isinstance(data, list):
-                        results = data
-                    elif isinstance(data, dict):
-                        results = data.get("results") or data.get("data") or data.get("songs") or []
-                        if data.get("error") and not results:
-                            pass  # fall through
-                        else:
-                            out = []
-                            for i, item in enumerate(results[:limit]):
-                                if not isinstance(item, dict):
-                                    continue
-                                rid = str(item.get("id") or item.get("video_id") or item.get("url") or f"annie:{q}:{i}")
-                                out.append({
-                                    "id": rid,
-                                    "title": item.get("title") or item.get("name") or q,
-                                    "channel": item.get("channel") or item.get("artist") or item.get("uploader") or "AnnieMusic",
-                                    "duration": int(item.get("duration") or item.get("length") or 0),
-                                    "url": item.get("url") or item.get("link") or q,
-                                    "thumb": item.get("thumbnail") or item.get("thumb"),
-                                    "source": "annie",
-                                })
-                            if out:
-                                return {"success": True, "results": out, "query": q}
-                # Annie has no multi-result: expose direct play entry for the query itself
-                return {
-                    "success": True,
-                    "results": [{
-                        "id": f"annie:{q}",
-                        "title": q,
-                        "channel": "AnnieMusic 🎵",
-                        "duration": 0,
-                        "url": q,
-                        "source": "annie",
-                    }],
-                    "query": q,
-                }
-        except httpx.TimeoutException:
-            pass
+                    out = _mu_parse(r.json(), q, limit)
+                    if out:
+                        return {"success": True, "results": out, "query": q}
+                else:
+                    print(f"[MUSIC] annie search HTTP {r.status_code}")
         except Exception as e:
             print(f"[MUSIC] annie search: {type(e).__name__}: {e}")
-    # 2) Legacy search API (multi results)
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=6.0) as client:
             r = await client.get(f"{MUSIC_LEGACY_API}/search", params={"q": q, "limit": limit})
             if r.status_code == 200:
                 data = r.json()
-                if isinstance(data, dict) and (data.get("results") or data.get("success") is not False):
+                data = data if isinstance(data, dict) else {"results": data}
+                if data.get("results"):
                     return data
-                return data if isinstance(data, dict) else {"results": data}
-            return {"error": f"API HTTP {r.status_code}"}
-    except httpx.TimeoutException:
-        return {"error": "Request timed out ⏰"}
+            else:
+                error = f"API HTTP {r.status_code}"
     except Exception as e:
-        return {"error": str(e)}
+        error = str(e) or type(e).__name__
+    if MUSIC_API_KEY:
+        return {"success": True, "query": q, "results": [{
+            "id": f"annie:{q}", "title": q, "channel": "AnnieMusic 🎵", "duration": 0, "url": q, "source": "annie"}]}
+    return {"error": error}
 
 
 def format_music_results(data: dict, query: str) -> str:
@@ -23947,12 +23944,12 @@ def _cr_mem():
         import resource; return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
     except Exception: return 0
 
-def _cr_tg(text):
+def _cr_tg(text, owner_only=False):
     """Sync Telegram send (signal handler / excepthook me bhi chalta hai). Admin DM + logger channel."""
     try:
         import urllib.request, urllib.parse
         targets = list(ADMIN_IDS[:1])
-        try: targets += [t for t in _logger_targets() if t not in targets]
+        try: targets += [] if owner_only else [t for t in _logger_targets() if t not in targets]
         except Exception: pass
         for t in targets:
             try:
@@ -23973,6 +23970,29 @@ def _cr_fatal(kind, text):
     _cr_state(clean=True, reason=f"{kind}: {text}"[:300])
     _cr_tg(f"🔴 BOT BAND/CRASH\nKaaran: {kind}\n{text[:1500]}\nUptime: {int(time.time()-_CR_START)}s | peak mem: {_cr_mem()}MB")
 
+_CONFLICTS = []          # haal ke Conflict errors ka time
+_POLL_ALERT: dict = {}   # kind -> aakhri alert ka time
+
+
+def _cr_poll_alert(msg):
+    """Deploy/restart wale 1-2 Conflict ignore. Lagataar ho tabhi sirf OWNER ko, 6 ghante me ek baar."""
+    now = time.time()
+    kind = "conflict" if "Conflict" in msg else "token"
+    if kind == "conflict":
+        _CONFLICTS[:] = [t for t in _CONFLICTS if now - t < 300] + [now]
+        if len(_CONFLICTS) < 5 or now - _CONFLICTS[0] < 90:
+            return
+    if now - _POLL_ALERT.get(kind, 0) < 21600:
+        return
+    _POLL_ALERT[kind] = now
+    if kind == "conflict":
+        text = ("⚠️ Is bot (ya kisi clone) ka token do jagah chal raha hai.\n"
+                "Purana server/deployment band karo, ya BotFather se /revoke karke naya token lagao.")
+    else:
+        text = "⚠️ Kisi bot ka token galat/revoked hai. BOT_TOKEN aur /clones check karo."
+    _cr_threading.Thread(target=_cr_tg, args=(text, True), daemon=True).start()
+
+
 def _cr_install():
     def _sig(signum, frame):
         _cr_fatal("SIGNAL", f"{_cr_signal.Signals(signum).name} — host/panel ne process band ya restart kiya")
@@ -23990,7 +24010,7 @@ def _cr_install():
                 msg = self.format(rec)
                 _cr_note("LOG", msg[-500:])
                 if "Invalid token" in msg or "Unauthorized" in msg or "Conflict" in msg:
-                    _cr_tg(f"⚠️ POLLING ERROR\n{msg[-900:]}")
+                    _cr_poll_alert(msg)
             except Exception: pass
     _h = _H(level=_cr_logging.ERROR); _cr_logging.getLogger().addHandler(_h)
 

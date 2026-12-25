@@ -107,13 +107,37 @@ def detect_lang(text, old="hindi"):
     return next((k for k, words in LANGS.items() if any(w in low for w in words)), old)
 
 
+_SEEN = {}     # (chat_id, msg_id) -> time : group me kai bot hon to command ek hi chalaye
+
+
+def claim(msg):
+    now = time.time()
+    for k in [k for k, t in _SEEN.items() if now - t > 120]: _SEEN.pop(k, None)
+    key = (msg.chat_id, msg.message_id)
+    if key in _SEEN: return False
+    _SEEN[key] = now
+    return True
+
+
+async def animate(note, q):
+    """Dhoondhte waqt badalte styles."""
+    frames = ("🔍 Dhoondh rahi hoon ▰▱▱▱", "🎧 Beat pakad rahi hoon ▰▰▱▱",
+              "🎼 Sur mila rahi hoon ▰▰▰▱", "✨ Bas aa gaya ▰▰▰▰")
+    i = 0
+    while True:
+        await asyncio.sleep(1.2)
+        i += 1
+        try: await note.edit_text(f"{frames[i % 4]}\n🎵 {q[:80]}")
+        except Exception: pass
+
+
 def track(item, by):
     vid = str(item.get("id") or item.get("video_id") or item.get("url") or "")
     thumb = item.get("thumb") or item.get("thumbnail")
     if not thumb and re.fullmatch(r"[A-Za-z0-9_-]{11}", vid): thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
     try: dur = int(item.get("duration") or 0)
     except (TypeError, ValueError): dur = 0
-    return {"id": vid, "title": str(item.get("title") or item.get("name") or "Song"), "dur": dur,
+    return {"id": vid, "url": str(item.get("url") or ""), "title": str(item.get("title") or item.get("name") or "Song"), "dur": dur,
             "artist": str(item.get("channel") or item.get("artist") or "Music"),
             "thumb": thumb if isinstance(thumb, str) else None, "by": by, "path": None}
 
@@ -126,7 +150,7 @@ async def search(q, by):
 
 async def download(t):
     if not (t["path"] and os.path.exists(t["path"])):
-        t["path"] = (await M.music_fetch_file(t["id"], query_hint=t["title"]))[0]
+        t["path"] = (await M.music_fetch_file(t["id"], query_hint=t.get("url") or t["title"]))[0]
     return t["path"]
 
 
@@ -342,16 +366,25 @@ async def cmd_play(update, context):
     msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
     q = " ".join(context.args or []).strip()
     if not q: await msg.reply_text("🎵 Use: /play gaane ka naam"); return
-    note = await msg.reply_text("🔎 Dhoondh rahi hoon...")
-    try:
-        await ensure_joined(context.bot, chat)
-        found = await search(q, user.first_name or "User")
-        if not found: await note.edit_text("❌ Gaana nahi mila (MUSIC_API_KEY check karo)."); return
-    except (Banned, NoLink) as e:
-        text, kb = join_error(e)
+    note = await msg.reply_text(f"🔍 Dhoondh rahi hoon ▰▱▱▱\n🎵 {q[:80]}")
+    anim = asyncio.create_task(animate(note, q))
+    try:                                    # join aur search ek saath => jaldi
+        joined, found = await asyncio.gather(
+            ensure_joined(context.bot, chat), search(q, user.first_name or "User"), return_exceptions=True)
+    finally:
+        anim.cancel()
+        try: await anim
+        except asyncio.CancelledError: pass
+    err = next((x for x in (joined, found) if isinstance(x, BaseException)), None)
+    if isinstance(err, (Banned, NoLink)):
+        text, kb = join_error(err)
         await note.edit_text(text, parse_mode="HTML", reply_markup=kb); return
-    except Exception as e:
-        await note.edit_text(f"❌ {str(e)[:150] or type(e).__name__}"); return
+    if err:
+        await note.edit_text(f"❌ {str(err)[:150] or type(err).__name__}"); return
+    if not found:
+        await note.edit_text("❌ Ye gaana nahi mila. Naam ke saath singer bhi likho."); return
+    try: await note.edit_text(f"✅ Mil gaya: {found[0]['title'][:80]}\n⏳ Load ho raha hai...")
+    except Exception: pass
     s = st(chat.id); s["bot"] = context.bot
     s["lang"] = detect_lang(f"{q} {found[0]['title']}", s["lang"])
     if len(s["q"]) >= 30: await note.edit_text("📜 Queue full hai (30)."); return
@@ -362,6 +395,17 @@ async def cmd_play(update, context):
     await advance(chat.id)
     try: await note.delete()
     except Exception: pass
+
+
+async def skip(cid, name):
+    s = st(cid)
+    if not s["cur"]: return "Abhi kuch nahi baj raha"
+    old, bot = s["cur"]["title"][:60], s["bot"]
+    had_next = bool(s["q"]) or s["auto"]
+    await bot.send_message(cid, f"⏭ {name[:30]} ne skip kiya: {old}\n"
+                           + ("⏳ Agla gaana aa raha hai..." if had_next else "📭 Queue khali hai, VC se ja rahi hoon 👋"))
+    await advance(cid, s["gen"])
+    return ""
 
 
 async def cmd_control(update, context):
@@ -375,7 +419,9 @@ async def cmd_control(update, context):
         await msg.reply_text("👍 Pehle se hi aisa hai"); return
     if key != "queue" and not await M._is_group_admin(context, update.effective_chat, update.effective_user.id):
         await msg.reply_text("❌ Ye sirf group admin kar sakte hain"); return
-    try: await msg.reply_text(await control(cid, key))
+    try:
+        text = await (skip(cid, update.effective_user.first_name or "Admin") if key == "skip" else control(cid, key))
+        if text: await msg.reply_text(text)
     except Exception as e: await msg.reply_text(f"❌ {str(e)[:120]}")
 
 
@@ -422,7 +468,7 @@ async def on_button(update, context):
             await q.answer("✅ Ho gaya"); await q.edit_message_text("✅ Assistant group me aa gaya. Ab /play karo."); return
         s = st(chat.id); s["bot"] = context.bot
         if key == "skip":
-            await q.answer("⏭ Skip"); await control(chat.id, key); return
+            await q.answer("⏭ Skip"); await skip(chat.id, q.from_user.first_name or "Admin"); return
         await q.answer((await control(chat.id, key))[:190], show_alert=key == "queue")
     except Exception as e:
         print(f"[MUSIC-VC] button: {type(e).__name__}: {e}")
@@ -444,7 +490,7 @@ def only_group(fn):
         if not update.effective_message or update.effective_chat.type not in GROUPS or not update.effective_user: return
         # /stop: music na baj raha ho to purana tag-stop chalne do
         if update.effective_message.text.lower().startswith("/stop") and not st(update.effective_chat.id)["cur"]: return
-        await fn(update, context)
+        if claim(update.effective_message): await fn(update, context)
         raise ApplicationHandlerStop
     return run
 
