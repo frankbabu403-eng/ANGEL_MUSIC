@@ -194,9 +194,28 @@ def in_use(path):
     return any(t and t.get("path") == path for s in S.values() for t in [s["cur"], *s["q"]])
 
 
+def _video_file(t):
+    """yt-dlp se video (default 720p HD). VPLAY_HEIGHT=480 se halka."""
+    import yt_dlp, tempfile
+    h = int(os.getenv("VPLAY_HEIGHT", "720"))
+    vid = t["id"]
+    src = f"https://youtu.be/{vid}" if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) else f"ytsearch1:{t['title']}"
+    opts = {"format": f"bv*[height<={h}]+ba/b[height<={h}]/b", "merge_output_format": "mp4", "noplaylist": True,
+            "quiet": True, "outtmpl": os.path.join(tempfile.gettempdir(), "v_%(id)s.%(ext)s"),
+            "max_filesize": 300 * 1024 * 1024}
+    if os.getenv("YT_COOKIES"): opts["cookiefile"] = os.getenv("YT_COOKIES")
+    with yt_dlp.YoutubeDL(opts) as y:
+        info = y.extract_info(src, download=True)
+        if "entries" in info: info = info["entries"][0]
+        path = info["requested_downloads"][0]["filepath"]
+    t["dur"] = t["dur"] or int(info.get("duration") or 0)
+    return path
+
+
 async def _fetch(key, t):
     try:
-        path = (await M.music_fetch_file(t["id"], query_hint=t.get("url") or t["title"]))[0]
+        if t.get("video"): path = await asyncio.wait_for(asyncio.to_thread(_video_file, t), 240)
+        else: path = (await M.music_fetch_file(t["id"], query_hint=t.get("url") or t["title"]))[0]
         CACHE[key] = path
         for k in list(CACHE)[:-15]:                       # sirf 15 gaane disk par
             if not in_use(CACHE[k]):
@@ -210,7 +229,7 @@ async def _fetch(key, t):
 
 async def download(t):
     """Same gaana dobara = turant (cache). Ek gaana do baar download nahi hota."""
-    key = t.get("url") or t["id"] or t["title"]
+    key = ("v:" if t.get("video") else "") + (t.get("url") or t["id"] or t["title"])
     path = CACHE.get(key)
     if not (path and os.path.exists(path)):
         task = LOADING.get(key)
@@ -385,11 +404,14 @@ async def send_card(s, cid):
     remember(bot, s["msg"])
 
 
-async def stream(cid, path):
+async def stream(cid, path, video=False):
     """VC me bajao. MEDIUM quality = kam CPU, atakta/dheere nahi; volume tez."""
     _, call = await assistant()
     from pytgcalls.types import MediaStream
-    kw = {"video_flags": MediaStream.Flags.IGNORE}
+    kw = {} if video else {"video_flags": MediaStream.Flags.IGNORE}
+    if video:
+        from pytgcalls.types import VideoQuality
+        kw["video_parameters"] = VideoQuality.SD_480p if os.getenv("VPLAY_HEIGHT") == "480" else VideoQuality.HD_720p
     try:
         from pytgcalls.types import AudioQuality
         kw["audio_parameters"] = AudioQuality.MEDIUM
@@ -421,7 +443,7 @@ async def advance(cid, gen=None):
                 path = await download(t)
                 if mine != s["gen"]: cleanup(t); return
                 if not t["dur"]: t["dur"] = int(await M._vc_duration(path, 0) or 0)
-                await stream(cid, path)
+                await stream(cid, path, t.get("video", False))
                 if mine != s["gen"]:                # beech me /stop aa gaya
                     await leave(cid); cleanup(t); return
             except Exception as e:
@@ -487,7 +509,7 @@ async def control(cid, key):
     if key == "stop":
         await stop(cid); return "⏹ Band kar diya"
     if key == "replay":
-        await stream(cid, await download(s["cur"]))
+        await stream(cid, await download(s["cur"]), s["cur"].get("video", False))
         s.update(start=time.time(), elapsed=0, paused=False)
         await refresh_card(cid); return "↻ Dobara shuru"
     if key in ("pause", "resume"):
@@ -579,6 +601,7 @@ async def perform(bot, cid, key, by):
 async def cmd_play(update, context):
     msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
     bot, q = context.bot, " ".join(context.args or []).strip()
+    video = msg.text.split()[0][1:].split("@")[0].lower() == "vplay"
     # send_message (reply nahi): koi dusra bot command delete kar de tab bhi chalega
     if not q: await bot.send_message(chat.id, "🎵 Use: /play gaane ka naam"); return
     who = mention(user, msg)
@@ -590,6 +613,7 @@ async def cmd_play(update, context):
         found = await search(q, user.first_name or "User")
         if found:
             t = found[0]
+            t["video"] = video
             t["by_html"] = who
             t["lang"] = lang or detect_lang(t["title"], s["lang"])
             t["mood"] = mood or detect_mood(t["title"])
@@ -634,7 +658,7 @@ async def cmd_volume(update, context):
 
 
 HELP = ("🎵 <b>ᴍᴜsɪᴄ ᴄᴏᴍᴍᴀɴᴅs</b>\n\n"
-        "<blockquote>/play naam — gaana bajao\n/skip /next — agla gaana\n/pause /resume — roko / chalao\n"
+        "<blockquote>/play naam — gaana bajao\n/vplay naam — HD video chalao\n/skip /next — agla gaana\n/pause /resume — roko / chalao\n"
         "/stop /end — band karo\n/queue — line dekho\n/autoplay — apne aap agla\n/volume 1-200 — awaaz\n"
         "/vcmute /vcunmute — mute\n/refresh — atak jaye to\n/reload — admin list refresh</blockquote>\n"
         "💡 Example: <code>/play bhojpuri sad song</code>")
@@ -793,7 +817,7 @@ def only_group(fn):
 def setup(app, main_module):
     global M
     M = main_module
-    for names, fn in ((["play"], cmd_play), (["refresh"], cmd_refresh), (["volume"], cmd_volume), (["reload"], cmd_reload),
+    for names, fn in ((["play", "vplay"], cmd_play), (["refresh"], cmd_refresh), (["volume"], cmd_volume), (["reload"], cmd_reload),
                       (["skip", "next", "stop", "end", "pause", "resume", "vcmute", "vcunmute", "autoplay", "queue"], cmd_control)):
         app.add_handler(CommandHandler(names, only_group(fn)), group=-7)
     app.add_handler(CommandHandler(["musicmenu", "mhelp"], cmd_musicmenu), group=-7)
