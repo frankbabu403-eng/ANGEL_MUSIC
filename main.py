@@ -21202,10 +21202,26 @@ textarea{font:.8rem monospace;height:140px}
 a{color:var(--b)}
 footer{margin-top:16px;text-align:center;padding:12px;border-radius:50px;border:1.5px solid var(--gold);
  background:linear-gradient(90deg,rgba(255,200,61,.08),rgba(255,63,176,.08));font-size:.8rem;font-weight:700;color:var(--gold)}
+.rose{position:fixed;top:8px;font-size:1.3rem;z-index:0;filter:drop-shadow(0 0 8px rgba(255,63,176,.6))}
+.rose.l{left:6px}.rose.r{right:6px}
+.ribbon{position:fixed;top:30%;writing-mode:vertical-rl;text-orientation:mixed;font-size:.65rem;font-weight:800;
+ letter-spacing:3px;color:#2a1600;background:linear-gradient(180deg,var(--gold),#fff1c2,var(--gold));
+ padding:8px 4px;border-radius:14px;box-shadow:0 0 14px rgba(255,200,61,.6);z-index:0}
+.ribbon.l{left:4px}.ribbon.r{right:4px}
+.mascot{position:fixed;width:48px;height:48px;border-radius:50%;display:grid;place-items:center;font-size:22px;
+ background:radial-gradient(circle,#1e2a44,#0b1220);border:2px solid var(--gold);box-shadow:0 0 16px rgba(255,200,61,.5);z-index:0}
+.mascot.l{left:2px;top:60%}.mascot.r{right:2px;top:60%}
+.badgerow{display:flex;gap:10px;margin-top:10px}
+.badgerow .b{flex:1;text-align:center;padding:9px 4px;border-radius:50px;font-size:.72rem;font-weight:800}
+.badgerow .b1{border:1.5px solid var(--b);color:#fff;background:rgba(46,166,255,.12)}
+.badgerow .b2{border:1.5px solid var(--c);color:#fff;background:rgba(255,63,176,.12)}
 </style></head><body><main>
 <div class="orb orb1"></div><div class="orb orb2"></div><div class="orb orb3"></div><div class="orb orb4"></div>
 <div class="spark" style="top:6%;left:8%;color:#ffc83d">✨</div><div class="spark" style="top:14%;right:10%;color:#2ea6ff;animation-delay:-1s">💎</div>
 <div class="spark" style="top:70%;left:5%;color:#ff3fb0;animation-delay:-1.6s">✨</div><div class="spark" style="top:82%;right:7%;color:#2bd97a;animation-delay:-.6s">⭐</div>
+<div class="ribbon l">⭐ PREMIUM ⭐</div><div class="ribbon r">⭐ PREMIUM ⭐</div>
+<div class="mascot l">🐧</div><div class="mascot r">🐧</div>
+<div class="rose l">🌹</div><div class="rose r">🌹</div>
 <header><div class="premribbon">👑 PREMIUM ✨</div><div class="crownrow">👑 ⭐ 👑</div><div class="logo"><span>🔑</span></div><h1>FRANK STRING SESSION</h1><p>Telethon aur Pyrogram session generator — premium ✨</p></header>
 <div class="card">
  <div id="s1" class="step on">
@@ -21226,6 +21242,7 @@ footer{margin-top:16px;text-align:center;padding:12px;border-radius:50px;border:
 </div>
 <div class="note">ℹ️ <span>API ID aur Hash <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> → API development tools se lo.</span></div>
 <div class="note">⚠️ <span>String session = account ka poora access. Kisi ko mat do. Ye website session save nahi karti; user account ka session tumhare Saved Messages me bhi jaata hai. Band karne ke liye: Telegram → Settings → Devices.</span></div>
+<div class="badgerow"><div class="b b1">📨 Telegram Power</div><div class="b b2">❤️ Made with Love</div></div>
 <footer>👑 Developed by <b>@OFFLINE_HACKER_FRANK</b> 👑</footer>
 </main>
 <script>
