@@ -34,8 +34,24 @@ class Banned(Exception): pass
 class NoLink(Exception): pass
 
 
+def _saved_autoplay(cid):
+    """Pichli baar jo autoplay ON/OFF set tha (DB me persist — restart/redeploy ke baad bhi yaad rahega)."""
+    try:
+        return bool(M.DB.get("group_settings", {}).get(str(cid), {}).get("music_autoplay", False))
+    except Exception:
+        return False
+
+
+def _save_autoplay(cid, on):
+    try:
+        M.DB.setdefault("group_settings", {}).setdefault(str(cid), {})["music_autoplay"] = bool(on)
+        M.save_db()
+    except Exception:
+        pass
+
+
 def st(cid):
-    return S.setdefault(cid, {"q": [], "cur": None, "auto": False, "lang": "hindi", "hist": [], "count": 0,
+    return S.setdefault(cid, {"q": [], "cur": None, "auto": _saved_autoplay(cid), "lang": "hindi", "hist": [], "count": 0,
                               "gen": 0, "lock": asyncio.Lock(), "msg": None, "bot": None, "paused": False,
                               "muted": False, "mood": "", "vol": VOLUME, "start": 0, "elapsed": 0, "tick": None, "next": None})
 
@@ -459,7 +475,7 @@ async def control(cid, key):
     """Return: user ko dikhane wala text."""
     s = st(cid)
     if key == "auto":
-        s["auto"] = not s["auto"]; await refresh_card(cid)
+        s["auto"] = not s["auto"]; _save_autoplay(cid, s["auto"]); await refresh_card(cid)
         return f"🔁 Autoplay {'ON' if s['auto'] else 'OFF'}"
     if key == "queue":
         rows = [f"{i}. {t['title'][:35]}" for i, t in enumerate(s["q"][:5], 1)]

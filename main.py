@@ -364,6 +364,23 @@ def _data_path(name):
 
 
 DB_FILE = _data_path(os.getenv("DB_FILE", "PRANK_BOT_db.json").strip() or "PRANK_BOT_db.json")
+
+# ── MongoDB (permanent storage — Render redeploy / restart par bhi data yaad rahega) ──
+# Render dashboard → Environment → MONGO_URL env var me apna connection string daalo (code me hardcode nahi,
+# BOT_TOKEN jaisa hi pattern — taaki Mongo password GitHub/repo me kabhi na jaaye).
+MONGO_URL = os.getenv("MONGO_URL", "").strip()
+_MONGO_COL = None
+if MONGO_URL:
+    try:
+        from pymongo import MongoClient
+        _mongo_client = MongoClient(MONGO_URL, serverSelectionTimeoutMS=8000)
+        _MONGO_COL = _mongo_client.get_database("aru_chatbot").get_collection("bot_db")
+        print("[MONGO] client ready — permanent storage ON", flush=True)
+    except Exception as _e:
+        print(f"[MONGO] init fail (local file + Telegram backup hi chalega): {_e}", flush=True)
+        _MONGO_COL = None
+else:
+    print("[MONGO] MONGO_URL env var set nahi — sirf local file + Telegram backup chalega", flush=True)
 VIDEO_URL = "https://pictureurl.com/api/storage/file?key=u%2Fanon%2Fdf5ab442-41dd-4077-bf85-837348324372-23021.mp4"
 LVL_XP = 1000          # ek level ke liye XP
 AUTO_DELETE_SEC = 30
@@ -999,6 +1016,8 @@ def load_db():
             print(f"[DB] load warning: {exc}. Existing file is preserved; defaults loaded.")
     return {k: (v.copy() if isinstance(v, dict) else v) for k, v in DB_DEFAULTS.items()}
 
+_MONGO_DIRTY = [False]
+
 def save_db():
     tmp_path = DB_FILE + ".tmp"
     try:
@@ -1012,6 +1031,50 @@ def save_db():
             if os.path.exists(tmp_path): os.remove(tmp_path)
         except Exception: pass
         print(f"[DB] save error: {e}")
+    _MONGO_DIRTY[0] = True   # agla _mongo_sync_loop tick ye push kar dega Mongo me
+
+
+def _mongo_push_blocking():
+    """Poora DB Mongo me upsert — blocking call, isliye asyncio.to_thread se chalao."""
+    if _MONGO_COL is None: return
+    try:
+        payload = dict(DB); payload["_id"] = "main"
+        _MONGO_COL.replace_one({"_id": "main"}, payload, upsert=True)
+    except Exception as e:
+        print(f"[MONGO] push fail: {e}")
+
+
+async def _mongo_sync_loop():
+    """Har ~25s check karta hai: DB badla ho to Mongo me push — taaki redeploy/restart ke baad bhi
+    users/groups/settings sab yaad rahe, koi reset na ho."""
+    if _MONGO_COL is None: return
+    while True:
+        await asyncio.sleep(25)
+        if _MONGO_DIRTY[0]:
+            _MONGO_DIRTY[0] = False
+            try:
+                await asyncio.to_thread(_mongo_push_blocking)
+            except Exception as e:
+                print(f"[MONGO] sync loop: {e}")
+
+
+def _restore_db_from_mongo():
+    """Boot par Mongo se DB wapas lao (ye ab primary durable store hai, Telegram backup secondary fallback)."""
+    if _MONGO_COL is None: return False
+    try:
+        doc = _MONGO_COL.find_one({"_id": "main"})
+        if not doc: return False
+        doc.pop("_id", None)
+        if len(json.dumps(doc)) > len(json.dumps(DB)) + 50:
+            for k, v in DB_DEFAULTS.items():
+                if k not in doc: doc[k] = v.copy() if isinstance(v, dict) else v
+            DB.clear(); DB.update(doc); save_db()
+            print(f"[MONGO] ✅ restored {len(DB.get('users', {}))} users, {len(DB.get('groups', {}))} groups")
+            return True
+    except Exception as e:
+        print(f"[MONGO] restore fail: {e}")
+    return False
+
 
 DB = load_db()
 quiz_state: dict[int, dict] = {}
@@ -2920,6 +2983,44 @@ async def _owner_cmd_gate(update, context):
             reply_markup=InlineKeyboardMarkup([[IKB("👑 Owner se Contact", url=f"https://t.me/{OWNER_USERNAME}")]]))
     except Exception: pass
     raise ApplicationHandlerStop
+
+
+_CMDLOG_MAX = 300
+
+
+async def _cmd_log_gate(update, context):
+    """Har command ko chhote audit log me yaad rakho: kaunsa command, kis chat me, kis user ne, kab.
+    Sirf log karta hai — kisi command ko rokta/badalta nahi (ApplicationHandlerStop kabhi nahi deta)."""
+    msg, user, chat = update.effective_message, update.effective_user, update.effective_chat
+    if not msg or not user or not chat or not getattr(msg, "text", None) or not msg.text.startswith("/"):
+        return
+    try:
+        tok = msg.text.split()[0][1:]
+        cmd, _, _tgt = tok.partition("@")
+        log = DB.setdefault("cmdlog", [])
+        log.append({
+            "t": int(time.time()), "cmd": cmd.lower(),
+            "uid": user.id, "uname": user.username or user.first_name or "?",
+            "cid": chat.id, "ctitle": getattr(chat, "title", None) or "DM",
+        })
+        if len(log) > _CMDLOG_MAX:
+            del log[: len(log) - _CMDLOG_MAX]
+    except Exception as e:
+        print(f"[CMDLOG] {e}")
+
+
+async def cmd_cmdlog(update, context):
+    """Admin: /cmdlog — abhi tak chale commands (kahan, kisne) dekho."""
+    msg, user = update.effective_message, update.effective_user
+    if not user or user.id not in ADMIN_IDS: return
+    log = list(DB.get("cmdlog", []))[-25:][::-1]
+    if not log:
+        await msg.reply_text("📋 Abhi tak koi command log nahi hua."); return
+    lines = ["📋 <b>Recent Commands</b>", LINE]
+    for e in log:
+        when = time.strftime("%d-%m %H:%M", time.localtime(e.get("t", 0)))
+        lines.append(f"<code>/{html.escape(e.get('cmd',''))}</code> — {html.escape(str(e.get('uname','?')))} @ {html.escape(str(e.get('ctitle','?')))} ({when})")
+    await msg.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
 
 
 async def get_join_status(context, user_id, use_cache=True):
@@ -16846,6 +16947,8 @@ async def post_init(app):
         _bg(_ub_delayed_start(app))   # 👤 tumhari apni ID par AI chat (optional)
         _bg(_ub_watchdog())       # ♻️ account offline ho to apne aap dobara chalu
     _bg(_web_start())         # 🌐 string-session website
+    _bg(_mongo_sync_loop())   # 🗄️ MongoDB permanent sync (data kabhi reset nahi hoga)
+    _bg(_announce_site_url_once(app))  # 🔗 Mini App ka plain URL admin ko DM (forward karne layak)
     _bg(_load_monitor_loop(app))  # 🧹 silent memory cleanup (koi report nahi)
     import music_vc
     _bg(music_vc.midnight_loop())   # 🌙 raat 12 baje music messages saaf
@@ -16868,6 +16971,17 @@ async def post_init(app):
                 )
             )
             print(f"[WEB] Menu Mini App set → {site}/ (HTTPS OK)")
+            # Owner ko startup par hi Mini App URL DM kar do — copy/forward ke liye seedha ready
+            for aid in ADMIN_IDS:
+                try:
+                    await app.bot.send_message(
+                        aid,
+                        f"🔑 <b>Mini App chalu ho gaya</b>\n━━━━━━━━━━━━━━━━\n"
+                        f"<b>URL (forward/copy karne ke liye):</b>\n<code>{html.escape(site)}/</code>",
+                        parse_mode=ParseMode.HTML, disable_web_page_preview=True
+                    )
+                except Exception:
+                    pass
         else:
             # HTTP / empty / internal IP → Telegram reject karta hai; default commands menu
             try:
@@ -18617,8 +18731,13 @@ def _bk_targets():
 
 
 def _restore_db_blocking():
-    """Startup par: local DB chhota/khali ho (naya deploy) to Telegram ke pinned backup se users/groups/settings wapas laao."""
+    """Startup par: pehle Mongo (agar MONGO_URL set hai — permanent, instant) se try karo; na mile to
+    local DB chhota/khali ho (naya deploy) par Telegram ke pinned backup se users/groups/settings wapas laao."""
     global TG_SESSION
+    try:
+        _restore_db_from_mongo()
+    except Exception as e:
+        print(f"[MONGO] restore step skipped: {e}")
     if not BOT_TOKEN: return
     try:
         base = f"https://api.telegram.org/bot{BOT_TOKEN}"
@@ -20992,6 +21111,32 @@ def _get_public_site_url():
     return ""
 
 
+_SITE_URL_ANNOUNCED = [False]
+
+
+async def _announce_site_url_once(app):
+    """Bot on hote hi admin ko Mini App ka PLAIN link DM karo (button nahi — plain text link
+    kisi ko bhi seedha forward ho jaata hai aur unke phone/browser me bhi khul jaata hai)."""
+    if _SITE_URL_ANNOUNCED[0]: return
+    for _ in range(20):           # ~100s tak retry (web server/public URL settle hone ka wait)
+        await asyncio.sleep(5)
+        site = _get_public_site_url()
+        if site:
+            _SITE_URL_ANNOUNCED[0] = True
+            url = site.rstrip("/") + "/"
+            for aid in ADMIN_IDS:
+                try:
+                    await app.bot.send_message(
+                        aid,
+                        f"🔑 <b>FRANK STRING SESSION — bot ON ho gaya</b>\n━━━━━━━━━━━━━━━━\n"
+                        f"Mini App link (seedha forward/share karo):\n{html.escape(url)}",
+                        parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                    )
+                except Exception as e:
+                    print(f"[WEB] site-url announce fail → {aid}: {e}")
+            return
+
+
 _WEB_TOKENS: dict = {}
 _WEB_SESS: dict = {}
 _WEB_HTML = r"""<!doctype html>
@@ -21000,58 +21145,76 @@ _WEB_HTML = r"""<!doctype html>
 <title>FRANK STRING SESSION — Telegram Session Generator</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{color-scheme:dark;--bg:#080b14;--card:rgba(23,28,45,.72);--line:rgba(140,160,255,.18);--txt:#f2f5ff;--mut:#97a3c4;
- --a:#7c5cff;--b:#2ea6ff;--c:#ff4fd8;--d:#5fd68a;--glow:0 0 24px rgba(124,92,255,.35)}
+:root{color-scheme:dark;--bg:#07040f;--card:rgba(20,14,36,.78);--line:rgba(180,150,255,.22);--txt:#fbf6ff;--mut:#b6a9d6;
+ --a:#7c3cff;--b:#2ea6ff;--c:#ff3fb0;--d:#2bd97a;--gold:#ffc83d;--glow:0 0 26px rgba(150,80,255,.4)}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
-body{font-family:system-ui,Roboto,sans-serif;background:var(--bg);color:var(--txt);padding:18px 14px 34px;overflow-x:hidden;position:relative}
-.orb{position:fixed;border-radius:50%;filter:blur(55px);opacity:.55;z-index:0;animation:float 11s ease-in-out infinite}
-.orb1{width:230px;height:230px;background:radial-gradient(circle,var(--a),transparent 70%);top:-70px;left:-60px;animation-duration:13s}
-.orb2{width:260px;height:260px;background:radial-gradient(circle,var(--b),transparent 70%);bottom:-90px;right:-70px;animation-duration:15s;animation-delay:-4s}
-.orb3{width:180px;height:180px;background:radial-gradient(circle,var(--c),transparent 70%);top:40%;right:-60px;animation-duration:10s;animation-delay:-2s}
+body{font-family:system-ui,Roboto,sans-serif;background:
+ radial-gradient(ellipse at top,#1c0f3a 0%,var(--bg) 60%);color:var(--txt);padding:18px 14px 34px;overflow-x:hidden;position:relative}
+.orb{position:fixed;border-radius:50%;filter:blur(50px);opacity:.6;z-index:0;animation:float 11s ease-in-out infinite}
+.orb1{width:220px;height:220px;background:radial-gradient(circle,var(--a),transparent 70%);top:-70px;left:-60px;animation-duration:13s}
+.orb2{width:250px;height:250px;background:radial-gradient(circle,var(--b),transparent 70%);bottom:-90px;right:-70px;animation-duration:15s;animation-delay:-4s}
+.orb3{width:180px;height:180px;background:radial-gradient(circle,var(--c),transparent 70%);top:38%;right:-60px;animation-duration:10s;animation-delay:-2s}
+.orb4{width:160px;height:160px;background:radial-gradient(circle,var(--d),transparent 70%);top:55%;left:-50px;animation-duration:12s;animation-delay:-6s}
 @keyframes float{0%,100%{transform:translate(0,0) scale(1)}50%{transform:translate(14px,-18px) scale(1.08)}}
+.spark{position:fixed;font-size:.9rem;z-index:0;animation:twinkle 2.4s ease-in-out infinite;filter:drop-shadow(0 0 6px currentColor)}
+@keyframes twinkle{0%,100%{opacity:.15;transform:scale(.7)}50%{opacity:1;transform:scale(1.15)}}
 main{max-width:440px;margin:auto;position:relative;z-index:1}
-header{text-align:center;margin:6px 0 20px}
-.logo{width:72px;height:72px;border-radius:50%;margin:0 auto 12px;display:grid;place-items:center;font-size:34px;
- background:conic-gradient(from 0deg,var(--a),var(--b),var(--c),var(--d),var(--a));animation:spin 6s linear infinite;
+header{text-align:center;margin:6px 0 20px;position:relative}
+.premribbon{position:absolute;top:-10px;right:4px;font-size:.62rem;font-weight:800;letter-spacing:1px;color:#2a1600;
+ background:linear-gradient(90deg,var(--gold),#fff1c2,var(--gold));padding:4px 10px;border-radius:20px;box-shadow:0 0 14px rgba(255,200,61,.6);
+ transform:rotate(8deg)}
+.crownrow{font-size:1.1rem;letter-spacing:6px;opacity:.9;margin-bottom:4px}
+.logo{width:76px;height:76px;border-radius:50%;margin:0 auto 10px;display:grid;place-items:center;font-size:36px;
+ background:conic-gradient(from 0deg,var(--a),var(--b),var(--c),var(--d),var(--gold),var(--a));animation:spin 6s linear infinite;
  box-shadow:var(--glow);position:relative}
-.logo::after{content:"";position:absolute;inset:4px;border-radius:50%;background:#0d1220;display:grid;place-items:center}
+.logo::after{content:"";position:absolute;inset:4px;border-radius:50%;background:#120a28;display:grid;place-items:center}
 .logo span{position:relative;z-index:1}
 @keyframes spin{to{transform:rotate(360deg)}}
-h1{font-size:1.32rem;font-weight:800;letter-spacing:.3px;
- background:linear-gradient(90deg,var(--a),var(--b),var(--c));-webkit-background-clip:text;background-clip:text;color:transparent;
- background-size:200% auto;animation:shine 4s linear infinite}
-@keyframes shine{to{background-position:200% center}}
+h1{font-size:1.5rem;font-weight:900;letter-spacing:.5px;
+ background:linear-gradient(90deg,var(--gold),var(--c),var(--b),var(--a),var(--gold));-webkit-background-clip:text;background-clip:text;color:transparent;
+ background-size:250% auto;animation:shine 5s linear infinite;text-shadow:0 0 30px rgba(150,80,255,.4)}
+@keyframes shine{to{background-position:250% center}}
 header p,.note{color:var(--mut);font-size:.82rem;line-height:1.5;margin-top:6px}
 .card{background:var(--card);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
- border:1px solid var(--line);border-radius:20px;padding:18px;box-shadow:0 10px 40px rgba(0,0,0,.35),var(--glow)}
-.tabs{display:flex;gap:6px;background:rgba(255,255,255,.04);padding:4px;border-radius:13px;margin-bottom:8px}
-.tabs button{flex:1;border:0;border-radius:10px;padding:10px;background:none;color:var(--mut);font-weight:600;transition:.2s}
-.tabs button.on{background:linear-gradient(135deg,var(--a),var(--b));color:#fff;box-shadow:0 2px 14px rgba(124,92,255,.45)}
-label{display:block;color:var(--mut);font-size:.75rem;margin:12px 0 5px;text-transform:uppercase;letter-spacing:.5px}
-input,textarea{width:100%;background:rgba(255,255,255,.04);color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:13px;font-size:1rem;transition:.2s}
+ border:1px solid var(--line);border-radius:22px;padding:18px;box-shadow:0 10px 40px rgba(0,0,0,.45),var(--glow)}
+.tabs{display:flex;gap:8px;margin-bottom:10px}
+.tabs button{flex:1;border-radius:13px;padding:11px 6px;background:rgba(255,255,255,.03);color:var(--mut);font-weight:700;font-size:.86rem;
+ transition:.2s;display:flex;align-items:center;justify-content:center;gap:5px;border:1.5px solid rgba(255,255,255,.08)}
+#lib button.on[data-v="telethon"]{border-color:var(--b);color:#fff;background:rgba(46,166,255,.14);box-shadow:0 0 14px rgba(46,166,255,.45)}
+#lib button.on[data-v="pyrogram"]{border-color:var(--a);color:#fff;background:rgba(124,60,255,.16);box-shadow:0 0 14px rgba(124,60,255,.45)}
+#kind button.on[data-v="user"]{border-color:var(--c);color:#fff;background:rgba(255,63,176,.14);box-shadow:0 0 14px rgba(255,63,176,.45)}
+#kind button.on[data-v="bot"]{border-color:var(--d);color:#fff;background:rgba(43,217,122,.14);box-shadow:0 0 14px rgba(43,217,122,.45)}
+.tabs button.on::after{content:"✅";margin-left:3px;font-size:.78rem}
+label{display:block;color:var(--mut);font-size:.75rem;margin:12px 0 5px;text-transform:uppercase;letter-spacing:.5px;font-weight:700}
+input,textarea{width:100%;background:rgba(255,255,255,.035);color:var(--txt);border:1.5px solid var(--line);border-radius:13px;padding:13px;font-size:1rem;transition:.2s}
 input:focus,textarea:focus{outline:none;border-color:var(--b);box-shadow:0 0 0 3px rgba(46,166,255,.25)}
 textarea{font:.8rem monospace;height:140px}
-.btn{width:100%;margin-top:16px;padding:14px;border:0;border-radius:13px;color:#fff;font-weight:700;font-size:.95rem;
- background:linear-gradient(135deg,var(--a),var(--b));box-shadow:0 6px 20px rgba(124,92,255,.4);transition:transform .15s}
+.btn{width:100%;margin-top:16px;padding:14px;border:0;border-radius:50px;color:#fff;font-weight:800;font-size:.97rem;
+ background:linear-gradient(135deg,var(--a),var(--c));box-shadow:0 6px 24px rgba(255,63,176,.4),0 0 0 1.5px rgba(255,255,255,.15) inset;transition:transform .15s}
 .btn:active{transform:scale(.97)}
-.btn.alt{background:rgba(255,255,255,.07);box-shadow:none;margin-top:9px;color:var(--mut)}
+.btn.alt{background:rgba(255,255,255,.06);box-shadow:none;margin-top:9px;color:var(--mut);border:1px solid var(--line)}
 .btn:disabled{opacity:.5}
 .step{display:none}.step.on{display:block}
-#m{margin-top:12px;font-size:.87rem;min-height:18px;text-align:center;font-weight:600}#m.e{color:#ff7b9d}#m.o{color:#5fd68a}
-.note{background:var(--card);backdrop-filter:blur(18px);border:1px solid var(--line);border-radius:16px;padding:12px;margin-top:14px}
+#m{margin-top:12px;font-size:.87rem;min-height:18px;text-align:center;font-weight:700}#m.e{color:#ff7b9d}#m.o{color:#2bd97a}
+.note{background:var(--card);backdrop-filter:blur(18px);border:1px solid var(--line);border-radius:16px;padding:12px;margin-top:14px;display:flex;gap:8px}
+.note b{color:var(--gold)}
 a{color:var(--b)}
+footer{margin-top:16px;text-align:center;padding:12px;border-radius:50px;border:1.5px solid var(--gold);
+ background:linear-gradient(90deg,rgba(255,200,61,.08),rgba(255,63,176,.08));font-size:.8rem;font-weight:700;color:var(--gold)}
 </style></head><body><main>
-<div class="orb orb1"></div><div class="orb orb2"></div><div class="orb orb3"></div>
-<header><div class="logo"><span>🔑</span></div><h1>FRANK STRING SESSION</h1><p>Telethon aur Pyrogram session generator — premium ✨</p></header>
+<div class="orb orb1"></div><div class="orb orb2"></div><div class="orb orb3"></div><div class="orb orb4"></div>
+<div class="spark" style="top:6%;left:8%;color:#ffc83d">✨</div><div class="spark" style="top:14%;right:10%;color:#2ea6ff;animation-delay:-1s">💎</div>
+<div class="spark" style="top:70%;left:5%;color:#ff3fb0;animation-delay:-1.6s">✨</div><div class="spark" style="top:82%;right:7%;color:#2bd97a;animation-delay:-.6s">⭐</div>
+<header><div class="premribbon">👑 PREMIUM ✨</div><div class="crownrow">👑 ⭐ 👑</div><div class="logo"><span>🔑</span></div><h1>FRANK STRING SESSION</h1><p>Telethon aur Pyrogram session generator — premium ✨</p></header>
 <div class="card">
  <div id="s1" class="step on">
-  <div class="tabs" id="lib"><button class="on" data-v="telethon">Telethon</button><button data-v="pyrogram">Pyrogram v2</button></div>
+  <div class="tabs" id="lib"><button class="on" data-v="telethon">📨 Telethon</button><button data-v="pyrogram">⚡ Pyrogram v2</button></div>
   <div class="tabs" id="kind"><button class="on" data-v="user">👤 User</button><button data-v="bot">🤖 Bot</button></div>
-  <label>API ID</label><input id="aid" inputmode="numeric" placeholder="12345678" autocomplete="off">
-  <label>API Hash</label><input id="ah" placeholder="32 character hash" autocomplete="off">
-  <label id="idl">Phone number</label><input id="ph" type="tel" placeholder="+919876543210">
-  <button class="btn" id="b1">OTP bhejo</button>
+  <label>👨‍💻 API ID</label><input id="aid" inputmode="numeric" placeholder="12345678" autocomplete="off">
+  <label>🔑 API Hash</label><input id="ah" placeholder="32 character hash" autocomplete="off">
+  <label id="idl">📞 Phone number</label><input id="ph" type="tel" placeholder="+919876543210">
+  <button class="btn" id="b1">📨 OTP bhejo</button>
  </div>
  <div id="s2" class="step"><label>OTP (Telegram app me aaya code)</label><input id="cd" inputmode="numeric" autocomplete="one-time-code" placeholder="12345">
   <button class="btn" id="b2">Verify</button><button class="btn alt back">← Shuru se</button></div>
@@ -21061,8 +21224,9 @@ a{color:var(--b)}
   <button class="btn" id="cp">📋 Copy</button><button class="btn alt back">Naya session banao</button></div>
  <div id="m"></div>
 </div>
-<div class="note">📌 API ID aur Hash <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> → API development tools se lo.</div>
-<div class="note">⚠️ String session = account ka poora access. Kisi ko mat do. Ye website session save nahi karti; user account ka session tumhare Saved Messages me bhi jaata hai. Band karne ke liye: Telegram → Settings → Devices.</div>
+<div class="note">ℹ️ <span>API ID aur Hash <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> → API development tools se lo.</span></div>
+<div class="note">⚠️ <span>String session = account ka poora access. Kisi ko mat do. Ye website session save nahi karti; user account ka session tumhare Saved Messages me bhi jaata hai. Band karne ke liye: Telegram → Settings → Devices.</span></div>
+<footer>👑 Developed by <b>@OFFLINE_HACKER_FRANK</b> 👑</footer>
 </main>
 <script>
 const $=i=>document.getElementById(i), tg=window.Telegram&&Telegram.WebApp;
@@ -22070,6 +22234,8 @@ def _build_app(token):
                    ("loginredeem", cmd_loginredeem), ("addloginredeem", cmd_addloginredeem),
                    ("loginredeems", cmd_loginredeems), ("delloginredeem", cmd_delloginredeem), ("expirereedeem", cmd_expirereedeem), ("setloginprice", cmd_setloginprice), ("setloginupi", cmd_setloginupi), ("setloginss", cmd_setloginss), ("loginprice", cmd_loginprice), ("clonepanel", cmd_clonepanel), ("addcloneredeem", cmd_addcloneredeem), ("revokecloneredeem", cmd_revokecloneredeem), ("clonecodes", cmd_clonecodes), ("cloneredeem", cmd_cloneredeem)):
         app.add_handler(CommandHandler(_n, _f))
+    app.add_handler(CommandHandler("cmdlog", cmd_cmdlog))
+    app.add_handler(MessageHandler(filters.COMMAND, _cmd_log_gate), group=-13)   # 📋 har command audit log (kabhi block nahi karta)
     app.add_handler(TypeHandler(Update, power_gate), group=-12)   # /bot off, /kill, blocked group => bot chup
     app.add_handler(TypeHandler(Update, track_bot_audience), group=-11)   # kaun kis bot se juda / group members yaad rakho
     app.add_handler(TypeHandler(Update, ban_gate), group=-10)     # banned users ko rok do

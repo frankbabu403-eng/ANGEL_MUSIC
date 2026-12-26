@@ -22,6 +22,8 @@ services:
         sync: false
       - key: MUSIC_API_KEY
         sync: false
+      - key: MONGO_URL
+        sync: false          # Render dashboard me apna MongoDB Atlas connection string daalo (permanent data)
     disk:
       name: botdata
       mountPath: /data
