@@ -344,7 +344,25 @@ ENABLE_PREMIUM_EMOJIS = True
 TAGGING_ENABLED = os.getenv("TAGGING", "1").strip() != "0"   # bot kisi ko / sabko tag nahi karega (chalu karne ko env TAGGING=1)
 START_TIME = time.time()
 BOT_START = START_TIME  # [FIX] .ping uptime ke liye (pehle undefined tha)
-DB_FILE = os.getenv("DB_FILE", "PRANK_BOT_db.json").strip() or "PRANK_BOT_db.json"
+DATA_DIR = os.getenv("DATA_DIR", "").strip()
+if DATA_DIR:
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+    except Exception as e:
+        print(f"[DB] DATA_DIR use nahi ho paya: {e}", flush=True); DATA_DIR = ""
+
+
+def _data_path(name):
+    """File ko DATA_DIR (persistent disk) me rakho; purani local file ho to copy kar lo."""
+    if not DATA_DIR: return name
+    path = os.path.join(DATA_DIR, name)
+    try:
+        if not os.path.exists(path) and os.path.exists(name): shutil.copy2(name, path)
+    except Exception as e: print(f"[DB] copy {name}: {e}", flush=True)
+    return path
+
+
+DB_FILE = _data_path(os.getenv("DB_FILE", "PRANK_BOT_db.json").strip() or "PRANK_BOT_db.json")
 VIDEO_URL = "https://pictureurl.com/api/storage/file?key=u%2Fanon%2Fdf5ab442-41dd-4077-bf85-837348324372-23021.mp4"
 LVL_XP = 1000          # ek level ke liye XP
 AUTO_DELETE_SEC = 30
@@ -975,6 +993,8 @@ def load_db():
                     data[k] = v.copy() if isinstance(v, dict) else v
             return data
         except Exception as exc:
+            try: shutil.copy2(DB_FILE, f"{DB_FILE}.corrupt-{int(time.time())}")
+            except Exception: pass
             print(f"[DB] load warning: {exc}. Existing file is preserved; defaults loaded.")
     return {k: (v.copy() if isinstance(v, dict) else v) for k, v in DB_DEFAULTS.items()}
 
@@ -1100,10 +1120,6 @@ async def fetch_music_search(query: str, limit: int = 15) -> dict:
                 # 1) query param (primary)
                 r = await client.get(f"{MUSIC_API}/search", params={"q": q, "limit": limit, "api_key": _k})
                 last_status = r.status_code
-                if r.status_code == 429:           # limit khatam -> agli key
-                    error = "API 429: key ki limit khatam"
-                    _mu_next_key(_k)
-                    continue
                 if r.status_code in (401, 403):
                     # 2) header style
                     r2 = await client.get(
@@ -1117,9 +1133,10 @@ async def fetch_music_search(query: str, limit: int = 15) -> dict:
                     else:
                         body = (r.text or "")[:120]
                         print(f"[MUSIC] search key HTTP {r.status_code}: {body}", flush=True)
+                        # Search endpoint key reject kare to bhi /download kaam kar sakta hai —
+                        # yahan key rotate mat karo; download pe fail hone do.
                         error = f"API {r.status_code}: {body}"
-                        _mu_next_key(_k)          # agli key try karo
-                        continue
+                        break
                 if r.status_code == 200:
                     try:
                         out = _mu_parse(r.json(), q, limit)
@@ -1134,7 +1151,7 @@ async def fetch_music_search(query: str, limit: int = 15) -> dict:
                     error = f"API {r.status_code}: {body}"
                     print(f"[MUSIC] annie search HTTP {r.status_code}: {body}", flush=True)
                     # /search public nahi / 404 / 405 → direct name play
-                    if r.status_code in (400, 404, 405, 501, 502, 503):
+                    if r.status_code in (400, 404, 405, 429, 501, 502, 503):
                         break
     except Exception as e:
         error = f"{type(e).__name__}: {e}"
@@ -1317,9 +1334,7 @@ async def music_fetch_file(vid, query_hint: str = ""):
                                         "Nayi free key: https://api.alonexraj.shop/account "
                                         "→ Generate Free API Key → MUSIC_API_KEY env set → restart"
                                     )
-                            if r.status_code == 429 and params.get("api_key"):
-                                _mu_next_key(params["api_key"])
-                            if r.status_code in (400, 401, 403, 404, 429):
+                            if r.status_code in (400, 401, 403, 404):
                                 break
                             await asyncio.sleep(2)
                             continue
@@ -1327,7 +1342,7 @@ async def music_fetch_file(vid, query_hint: str = ""):
                         if ct in ("application/json", "text/html", "text/plain"):
                             body = (await r.aread())[:200].decode("utf-8", "ignore")
                             last = f"API error: {body[:80]}"
-                            if any(x in body.lower() for x in ("api key", "api_key", "limit", "quota")) and params.get("api_key"):
+                            if "api key" in body.lower() and params.get("api_key"):
                                 _mu_next_key(params["api_key"])
                             break
                         try:
@@ -1492,7 +1507,6 @@ async def music_deliver(bot, chat_id, r, idx=0, total=0, note=None):
             return None
         except MusicFetchError as e:
             if e.kind != "too_big": return str(e)[:60]
-            if "api_key=" in url: return "file bahut badi hai"   # API key wala link group me mat bhejo
             try:
                 await bot.send_message(chat_id, box("BADI FILE",
                     f"🎵 <b>{html.escape(title[:70])}</b>\n\n📦 Ye file Telegram ki upload limit se badi hai, "
@@ -4941,7 +4955,7 @@ async def on_chat_member(update, context):
 # ═══════════════════════════════════════════════════
 #  📢 BROADCAST ENGINE (DM + Groups + Channels)
 # ═══════════════════════════════════════════════════
-BC_LOG_FILE = os.getenv("BC_LOG_FILE", "bc_log.json").strip() or "bc_log.json"
+BC_LOG_FILE = _data_path(os.getenv("BC_LOG_FILE", "bc_log.json").strip() or "bc_log.json")
 BC_STATE = {"running": False, "stop": False}
 _BC_LOG: dict = {}          # bc_id -> {"t": ts, "items": [[kind, bot_id|"ub", chat_id, msg_id], ...], "deleted": bool}
 
@@ -9513,7 +9527,7 @@ async def g_hm(q, L):
 #  🤗 ACTIONS + GIFs  (hug / slap / pat / kiss / ... 40+ types)
 #  Sources: nekos.best + waifu.pics (free, no key)  +  admin custom GIFs (/addgif)
 # ═══════════════════════════════════════════════════
-GIF_DB_FILE = "VISHU_gifs.json"
+GIF_DB_FILE = _data_path("VISHU_gifs.json")
 # 🐻 Cute bear style (Milk & Mocha jaisi) GIFs ke liye GIPHY key (free): https://developers.giphy.com  (Tenor API band ho chuki hai)
 # 👇👇👇 YAHAN APNI GIPHY KEY PASTE KARO (quotes ke andar, PASTE_YOUR_GIPHY_KEY_HERE ki jagah) 👇👇👇
 GIPHY_KEY   = os.getenv("GIPHY_API_KEY", "").strip()
@@ -16751,14 +16765,6 @@ async def _keep_alive(app):
         try:
             n += 1
             await app.bot.get_me()
-            # Render free service 15 min bina HTTP traffic ke so jata hai (SIGTERM) -> khud ko ping
-            _pub = (os.getenv("RENDER_EXTERNAL_URL") or os.getenv("SELF_PING_URL") or "").strip().rstrip("/")
-            if _pub:
-                try:
-                    async with httpx.AsyncClient(timeout=15) as _hc:
-                        await _hc.get(_pub + "/health")
-                except Exception as e:
-                    print(f"[KEEPALIVE] self-ping: {type(e).__name__}", flush=True)
             if fail_streak:
                 print(f"[KEEPALIVE] recovered after {fail_streak} fails")
             fail_streak = 0
@@ -18654,12 +18660,7 @@ async def _backup_db_to_chat(bot, force=False):
                 await bot.pin_chat_message(t, m.message_id, disable_notification=True)
             except Exception:
                 pass
-            old = DB.setdefault("bk_msg", {}).get(str(t))
-            if old and old != m.message_id:
-                try:
-                    await bot.delete_message(t, old)
-                except Exception:
-                    pass
+            DB.setdefault("bk_msg", {})
             DB["bk_msg"][str(t)] = m.message_id
             DB["bk_last_ts"] = now
             save_db()
@@ -18705,6 +18706,43 @@ async def backup_loop(app):
             print(f"[BACKUP] {e}", flush=True)
         # midnight window ke baad 1h soye taaki double-fire na ho
         await asyncio.sleep(3600)
+
+
+def _merge_backup(cur, old):
+    """Purana backup + abhi ka data: dono rehte hain, takrav me abhi wala jeetta hai."""
+    for k, v in old.items():
+        now = cur.get(k)
+        if isinstance(v, dict) and isinstance(now, dict):
+            _merge_backup(now, v)
+        elif isinstance(v, list) and isinstance(now, list):
+            now.extend([x for x in v if x not in now])
+        elif now in (None, "", 0):
+            cur[k] = v
+
+
+async def cmd_restore(update, context):
+    """Owner DM: backup file ko reply karke /restore."""
+    msg, u = update.effective_message, update.effective_user
+    if not u or u.id not in ADMIN_IDS or context.bot.token != BOT_TOKEN: return
+    doc = msg.reply_to_message.document if msg.reply_to_message else None
+    if not doc:
+        await msg.reply_text("Backup .json file ko reply karke /restore likho.")
+        raise ApplicationHandlerStop
+    try:
+        f = await doc.get_file()
+        data = json.loads(bytes(await f.download_as_bytearray()).decode("utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("users"), dict):
+            raise ValueError("ye bot ki backup file nahi hai")
+        before = len(DB.get("users", {}))
+        save_db()
+        if os.path.exists(DB_FILE): shutil.copy2(DB_FILE, DB_FILE + ".before-restore")
+        _merge_backup(DB, data)
+        save_db()
+        await msg.reply_text(f"✅ Restore ho gaya. Users: {before} → {len(DB.get('users', {}))}, "
+                             f"Groups: {len(DB.get('groups', {}))}. Ab bot ek baar restart karo.")
+    except Exception as e:
+        await msg.reply_text(f"❌ Restore fail: {type(e).__name__}: {e}")
+    raise ApplicationHandlerStop
 
 
 # ── 🌟 Premium welcome: coloured buttons + sticker + effect ──
@@ -20703,7 +20741,7 @@ async def cmd_status(update, context):
 # ═══════════════════════════════════════════════════
 #  🆕 ADD-ON: Group Logger (alag DB) • /session • /logout • /logger • /settings • /approve • /reject • /stop
 # ═══════════════════════════════════════════════════
-LOG_DB_FILE = os.getenv("LOG_DB_FILE", "PRANK_BOT_logs.json").strip() or "PRANK_BOT_logs.json"
+LOG_DB_FILE = _data_path(os.getenv("LOG_DB_FILE", "PRANK_BOT_logs.json").strip() or "PRANK_BOT_logs.json")
 _LOGDB = {"data": None}
 
 def _logdb():
@@ -22269,6 +22307,7 @@ def _build_app(token):
     app.add_handler(CallbackQueryHandler(on_setkey_button, pattern=r"^sk:"))
     app.add_handler(MessageHandler(filters.TEXT & filters.ChatType.PRIVATE, on_setkey_input), group=-6)
     app.add_handler(CommandHandler("misstu", cmd_misstu))
+    app.add_handler(CommandHandler("restore", cmd_restore, filters=filters.ChatType.PRIVATE), group=-20)
     app.add_handler(MessageHandler(filters.TEXT & filters.ChatType.PRIVATE, on_hub_token), group=-5)
     app.add_handler(CallbackQueryHandler(on_cop_button, pattern=r"^cop:"))
     app.add_handler(CallbackQueryHandler(on_bal_button, pattern=r"^bal:"))   # ⚠️ all member ban/unban confirm
