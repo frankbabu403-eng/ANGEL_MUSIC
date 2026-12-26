@@ -138,7 +138,7 @@ import httpx
 from telegram import (
     Update, InlineKeyboardButton, InlineKeyboardMarkup, ForceReply, BotCommand, InputMediaPhoto, InputFile,
 )
-from telegram import LinkPreviewOptions, ReplyParameters
+from telegram import LinkPreviewOptions, ReplyParameters, WebAppInfo
 from telegram.constants import ParseMode, ChatAction
 _NOPREV = LinkPreviewOptions(is_disabled=True)
 from telegram.ext import Defaults
@@ -6141,6 +6141,10 @@ async def cmd_start(update, context):
     await boot_anim(update)
     _bg(_send_welcome_sticker(context.bot, chat.id))      # sticker parallel — welcome ko rokta nahi
     kb = welcome_menu(user.id)
+    site = _get_public_site_url()
+    if site and update.effective_chat.type == "private":          # web_app button sirf DM me chalta hai
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔑 String Session Mini App", web_app=WebAppInfo(url=site + "/"))],
+                                   *kb.inline_keyboard])
     # Clone owner: extra premium panel button (isolation — only on their clone)
     try:
         if (not _is_main_bot(context) and _is_clone_owner_of(user.id, context)) or (
@@ -16870,7 +16874,7 @@ async def post_init(app):
                 await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
             except Exception:
                 pass
-            print(f"[WEB] Menu button skip (HTTPS required). site={site or 'none'} — set PUBLIC_SITE_URL=https://your.domain")
+            print(f"[WEB] Menu button skip (HTTPS required). site={site or 'none'} — Render par Web Service banao, URL apne aap milega")
     except Exception as e:
         print(f"[WEB] menu button fail: {type(e).__name__}: {e}")
 
@@ -17454,9 +17458,10 @@ async def cb_genstring(update, context):
             await q.answer()
             base = _get_public_site_url()
             if not base:
-                await q.message.reply_text("❌ Website ka public address nahi pata. Env me <code>SESSION_SITE_URL</code> daalo.", parse_mode=ParseMode.HTML); return
+                await q.message.reply_text("❌ Website ka public address nahi pata. Render par bot ko <b>Web Service</b> ki tarah deploy karo, link apne aap banega.", parse_mode=ParseMode.HTML); return
             url = base.rstrip("/") + "/"
-            kb = InlineKeyboardMarkup([[IKB("🌐 Website Open Karo", url=url)]])
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔑 Mini App Kholo", web_app=WebAppInfo(url=url))],
+                                       [IKB("🌐 Browser me Open", url=url)]])
             await q.message.reply_text(
                 f"🌐 <b>FRANK STRING SESSION</b>\n━━━━━━━━━━━━━━━━\n"
                 f"<b>Website URL (hamesha open):</b>\n<code>{html.escape(url)}</code>\n"
@@ -20977,398 +20982,126 @@ async def on_ubss_button(update, context):
 
 # ───────── 🌐 String-session website (bot ke andar hi chalti hai) ─────────
 WEB_PORT = int(os.getenv("SERVER_PORT") or os.getenv("PORT") or os.getenv("WEB_PORT") or 0)
-SESSION_SITE_URL = (os.getenv("SESSION_SITE_URL") or "http://10.66.66.33:14506").strip().rstrip("/")
-# Default Mini App / public website for FRANK STRING SESSION
-
 def _get_public_site_url():
-    """Permanent public base URL for FRANK STRING SESSION website / Mini App."""
-    u = (SESSION_SITE_URL or "").strip().rstrip("/")
-    if u:
-        return u
-    ip = (os.getenv("SERVER_IP") or os.getenv("HOST") or "10.66.66.33").strip()
-    port = WEB_PORT or 14506
-    if ip:
-        return f"http://{ip}:{port}"
-    return "http://10.66.66.33:14506"
+    """Hosting ka HTTPS address apne aap (Render: RENDER_EXTERNAL_URL). SESSION_SITE_URL optional."""
+    for key in ("SESSION_SITE_URL", "RENDER_EXTERNAL_URL", "RENDER_EXTERNAL_HOSTNAME",
+                "RAILWAY_PUBLIC_DOMAIN", "KOYEB_PUBLIC_DOMAIN", "REPLIT_DEV_DOMAIN", "SPACE_HOST"):
+        u = (os.getenv(key) or "").strip().rstrip("/")
+        if not u or u.startswith("http://"): continue
+        return u if u.startswith("https://") else "https://" + u
+    return ""
+
 
 _WEB_TOKENS: dict = {}
 _WEB_SESS: dict = {}
 _WEB_HTML = r"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="description" content="FRANK STRING SESSION — Secure Telegram String Session Generator. Fast, private, professional.">
-<meta name="theme-color" content="#0a0e1a">
-<title>FRANK STRING SESSION — Generator</title>
+<title>FRANK STRING SESSION — Telegram Session Generator</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root {
-  --bg: #05080f;
-  --card: rgba(15, 23, 42, 0.65);
-  --glass: rgba(255,255,255,0.06);
-  --border: rgba(148, 163, 184, 0.18);
-  --accent: #3b82f6;
-  --accent2: #6366f1;
-  --text: #e2e8f0;
-  --muted: #94a3b8;
-  --success: #22c55e;
-  --danger: #f87171;
-  --glow: 0 0 40px rgba(59, 130, 246, 0.25);
-}
-* { box-sizing: border-box; margin: 0; padding: 0; }
-html, body { height: 100%; }
-body {
-  font-family: 'Inter', system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-  background: var(--bg);
-  color: var(--text);
-  min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px 16px;
-  overflow-x: hidden;
-  position: relative;
-}
-body::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  background:
-    radial-gradient(ellipse 80% 50% at 20% 20%, rgba(59,130,246,0.18), transparent 50%),
-    radial-gradient(ellipse 60% 40% at 80% 80%, rgba(99,102,241,0.15), transparent 50%),
-    radial-gradient(ellipse 50% 30% at 50% 50%, rgba(15,23,42,0.8), transparent);
-  pointer-events: none;
-  z-index: 0;
-}
-.wrap {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  max-width: 440px;
-}
-.card {
-  background: var(--card);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid var(--border);
-  border-radius: 24px;
-  padding: 28px 24px 24px;
-  box-shadow: var(--glow), 0 25px 50px -12px rgba(0,0,0,0.5);
-}
-.logo {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 6px;
-}
-.logo-icon {
-  width: 44px; height: 44px;
-  border-radius: 14px;
-  background: linear-gradient(135deg, var(--accent), var(--accent2));
-  display: flex; align-items: center; justify-content: center;
-  font-size: 22px;
-  box-shadow: 0 8px 20px rgba(59,130,246,0.35);
-}
-h1 {
-  font-size: 1.35rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  background: linear-gradient(90deg, #e2e8f0, #93c5fd);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-.sub {
-  color: var(--muted);
-  font-size: 0.85rem;
-  margin: 4px 0 20px;
-  line-height: 1.4;
-}
-label {
-  display: block;
-  font-size: 0.75rem;
-  font-weight: 500;
-  color: var(--muted);
-  margin: 14px 0 6px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-input, textarea {
-  width: 100%;
-  padding: 13px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: rgba(2, 6, 23, 0.55);
-  color: var(--text);
-  font-size: 0.95rem;
-  outline: none;
-  transition: border-color .2s, box-shadow .2s;
-}
-input:focus, textarea:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(59,130,246,0.2);
-}
-textarea { resize: vertical; min-height: 110px; font-family: ui-monospace, monospace; font-size: 0.82rem; }
-.btn {
-  width: 100%;
-  margin-top: 18px;
-  padding: 14px;
-  border: 0;
-  border-radius: 12px;
-  background: linear-gradient(135deg, var(--accent), var(--accent2));
-  color: #fff;
-  font-size: 0.95rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: transform .15s, box-shadow .15s, opacity .15s;
-  box-shadow: 0 8px 20px rgba(59,130,246,0.3);
-  position: relative;
-  overflow: hidden;
-}
-.btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 12px 28px rgba(59,130,246,0.4);
-}
-.btn:active:not(:disabled) { transform: translateY(0); }
-.btn:disabled { opacity: 0.55; cursor: not-allowed; }
-.btn.secondary {
-  background: rgba(148,163,184,0.15);
-  box-shadow: none;
-  border: 1px solid var(--border);
-}
-.row {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  margin-top: 14px;
-  font-size: 0.85rem;
-  color: var(--muted);
-}
-.row input { width: auto; accent-color: var(--accent); }
-.msg {
-  margin-top: 14px;
-  font-size: 0.85rem;
-  min-height: 20px;
-  line-height: 1.4;
-}
-.msg.e { color: var(--danger); }
-.msg.o { color: var(--success); }
-.warn {
-  margin-top: 18px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: rgba(234, 179, 8, 0.08);
-  border: 1px solid rgba(234, 179, 8, 0.25);
-  color: #fbbf24;
-  font-size: 0.78rem;
-  line-height: 1.45;
-}
-.warn a { color: #93c5fd; }
-.step { display: none; }
-.step.active { display: block; animation: fadeIn .35s ease; }
-@keyframes fadeIn {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-.loader {
-  display: inline-block;
-  width: 16px; height: 16px;
-  border: 2px solid rgba(255,255,255,0.3);
-  border-top-color: #fff;
-  border-radius: 50%;
-  animation: spin .7s linear infinite;
-  vertical-align: middle;
-  margin-right: 8px;
-}
-@keyframes spin { to { transform: rotate(360deg); } }
-.footer {
-  text-align: center;
-  margin-top: 18px;
-  font-size: 0.75rem;
-  color: var(--muted);
-}
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.7rem;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(34,197,94,0.12);
-  color: #4ade80;
-  border: 1px solid rgba(34,197,94,0.25);
-  margin-bottom: 14px;
-}
-@media (max-width: 420px) {
-  .card { padding: 22px 18px; border-radius: 20px; }
-  h1 { font-size: 1.2rem; }
-}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <div class="card">
-    <div class="badge">🔒 Secure · Temporary · Memory only</div>
-    <div class="logo">
-      <div class="logo-icon">🔑</div>
-      <div>
-        <h1>FRANK STRING SESSION</h1>
-      </div>
-    </div>
-    <p class="sub">Professional Telegram String Session Generator. API credentials stay private — sessions never saved to disk.</p>
-
-    <div id="s1" class="step active">
-      <label>API ID</label>
-      <input id="aid" inputmode="numeric" placeholder="12345678" autocomplete="off">
-      <label>API Hash</label>
-      <input id="ah" placeholder="0123456789abcdef..." autocomplete="off">
-      <label>Phone Number</label>
-      <input id="ph" placeholder="+919876543210" inputmode="tel" autocomplete="tel">
-      <div class="row">
-        <input type="checkbox" id="add" checked>
-        <label style="margin:0;text-transform:none;letter-spacing:0;font-size:0.85rem;color:var(--text)">Also link to bot (owner link only)</label>
-      </div>
-      <button class="btn" id="b1">Send OTP</button>
-    </div>
-
-    <div id="s2" class="step">
-      <label>OTP Code</label>
-      <input id="cd" inputmode="numeric" placeholder="12345" autocomplete="one-time-code">
-      <button class="btn" id="b2">Verify OTP</button>
-    </div>
-
-    <div id="s3" class="step">
-      <label>Two-Step Verification Password</label>
-      <input id="pw" type="password" placeholder="Your 2FA password" autocomplete="current-password">
-      <button class="btn" id="b3">Confirm Login</button>
-    </div>
-
-    <div id="s4" class="step">
-      <label>Your String Session</label>
-      <textarea id="out" rows="5" readonly></textarea>
-      <button class="btn" id="cp">📋 Copy Session</button>
-      <button class="btn secondary" id="again" style="margin-top:10px">Generate Another</button>
-    </div>
-
-    <div class="msg" id="m"></div>
-    <div class="warn">
-      ⚠️ A String Session is full account access. Never share it. Get API ID &amp; Hash from
-      <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a>.
-      This page uses temporary memory only — nothing is written to logs or files.
-    </div>
-  </div>
-  <div class="footer">FRANK STRING SESSION · Powered by your bot</div>
+:root{color-scheme:dark;--bg:#0e1621;--card:#17212b;--line:#2b3a4a;--txt:#eef4fa;--mut:#8ea3b8;--blue:#2ea6ff}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,Roboto,sans-serif;background:var(--bg);color:var(--txt);padding:18px 14px 30px}
+main{max-width:440px;margin:auto}
+header{text-align:center;margin:6px 0 18px}
+.logo{width:68px;height:68px;border-radius:50%;background:linear-gradient(135deg,#2ea6ff,#7c5cff);display:grid;place-items:center;font-size:32px;margin:0 auto 10px}
+h1{font-size:1.3rem}header p,.note{color:var(--mut);font-size:.82rem;line-height:1.5;margin-top:6px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px}
+.tabs{display:flex;gap:6px;background:var(--bg);padding:4px;border-radius:12px;margin-bottom:8px}
+.tabs button{flex:1;border:0;border-radius:9px;padding:10px;background:none;color:var(--mut);font-weight:600}
+.tabs button.on{background:var(--blue);color:#fff}
+label{display:block;color:var(--mut);font-size:.75rem;margin:12px 0 5px;text-transform:uppercase}
+input,textarea{width:100%;background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:11px;padding:13px;font-size:1rem}
+input:focus{outline:2px solid var(--blue)}textarea{font:.8rem monospace;height:140px}
+.btn{width:100%;margin-top:16px;padding:14px;border:0;border-radius:12px;background:var(--blue);color:#fff;font-weight:700;font-size:.95rem}
+.btn.alt{background:var(--line);margin-top:9px}.btn:disabled{opacity:.5}
+.step{display:none}.step.on{display:block}
+#m{margin-top:12px;font-size:.87rem;min-height:18px;text-align:center}#m.e{color:#ff7b7b}#m.o{color:#5fd68a}
+.note{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:14px}a{color:var(--blue)}
+</style></head><body><main>
+<header><div class="logo">🔑</div><h1>FRANK STRING SESSION</h1><p>Telethon aur Pyrogram session generator</p></header>
+<div class="card">
+ <div id="s1" class="step on">
+  <div class="tabs" id="lib"><button class="on" data-v="telethon">Telethon</button><button data-v="pyrogram">Pyrogram v2</button></div>
+  <div class="tabs" id="kind"><button class="on" data-v="user">👤 User</button><button data-v="bot">🤖 Bot</button></div>
+  <label>API ID</label><input id="aid" inputmode="numeric" placeholder="12345678" autocomplete="off">
+  <label>API Hash</label><input id="ah" placeholder="32 character hash" autocomplete="off">
+  <label id="idl">Phone number</label><input id="ph" type="tel" placeholder="+919876543210">
+  <button class="btn" id="b1">OTP bhejo</button>
+ </div>
+ <div id="s2" class="step"><label>OTP (Telegram app me aaya code)</label><input id="cd" inputmode="numeric" autocomplete="one-time-code" placeholder="12345">
+  <button class="btn" id="b2">Verify</button><button class="btn alt back">← Shuru se</button></div>
+ <div id="s3" class="step"><label>Two-step password</label><input id="pw" type="password">
+  <button class="btn" id="b3">Login</button><button class="btn alt back">← Shuru se</button></div>
+ <div id="s4" class="step"><label id="who">Tumhara string session</label><textarea id="out" readonly></textarea>
+  <button class="btn" id="cp">📋 Copy</button><button class="btn alt back">Naya session banao</button></div>
+ <div id="m"></div>
 </div>
-
+<div class="note">📌 API ID aur Hash <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> → API development tools se lo.</div>
+<div class="note">⚠️ String session = account ka poora access. Kisi ko mat do. Ye website session save nahi karti; user account ka session tumhare Saved Messages me bhi jaata hai. Band karne ke liye: Telegram → Settings → Devices.</div>
+</main>
 <script>
-const $=i=>document.getElementById(i);
-const K=new URLSearchParams(location.search).get('k')||'';
-let sid='';
-
-function show(id){
-  ['s1','s2','s3','s4'].forEach(x=>{
-    const el=$(x);
-    if(el){ el.classList.toggle('active', x===id); }
-  });
+const $=i=>document.getElementById(i), tg=window.Telegram&&Telegram.WebApp;
+if(tg){tg.ready();tg.expand();}
+let sid='', opt={lib:'telethon',kind:'user'};
+const show=n=>document.querySelectorAll('.step').forEach(e=>e.classList.toggle('on',e.id==='s'+n));
+const msg=(t,c)=>{$('m').textContent=t||'';$('m').className=c||'';};
+['lib','kind'].forEach(g=>$(g).onclick=e=>{
+ const b=e.target.closest('button'); if(!b)return;
+ opt[g]=b.dataset.v; [...$(g).children].forEach(x=>x.classList.toggle('on',x===b));
+ if(g==='kind'){const bot=opt.kind==='bot'; $('idl').textContent=bot?'Bot token':'Phone number';
+  $('ph').type=bot?'text':'tel'; $('ph').placeholder=bot?'123456:ABC-DEF...':'+919876543210'; $('b1').textContent=bot?'Session banao':'OTP bhejo';}
+});
+async function call(btn,path,data){
+ btn.disabled=true; msg('Ruko...');
+ try{
+  const j=await (await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sid,...data})})).json();
+  if(j.error) msg(j.error,'e');
+  else if(j.session){ $('out').value=j.session; $('who').textContent=j.name+' ka '+(j.lib==='pyrogram'?'Pyrogram':'Telethon')+' session'; show(4); msg('✅ Ban gaya','o'); if(tg&&tg.HapticFeedback)tg.HapticFeedback.notificationOccurred('success'); }
+  else if(j.need_password){ show(3); msg('Is account par 2-step password laga hai','o'); }
+  else { sid=j.sid; show(2); msg('OTP Telegram app me bhej diya','o'); }
+ }catch(e){ msg('Network error, dobara try karo','e'); }
+ btn.disabled=false;
 }
-function msg(t,c){
-  const m=$('m');
-  m.textContent=t||'';
-  m.className='msg '+(c||'');
-}
-async function api(p,d){
-  const r=await fetch('/api/'+p,{
-    method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({k:K,sid,...d})
-  });
-  return r.json();
-}
-function done(j){
-  if(j.error){ msg(j.error,'e'); return; }
-  if(j.need_password){
-    show('s3');
-    msg('Two-step password required','o');
-    return;
-  }
-  show('s4');
-  $('out').value=j.session||'';
-  if(j.added) msg('✅ Session created & linked to bot!','o');
-  else msg('✅ Session created successfully','o');
-}
-function setLoading(btn,on){
-  btn.disabled=!!on;
-  if(on){ btn._t=btn.innerHTML; btn.innerHTML='<span class="loader"></span>Working...'; }
-  else if(btn._t){ btn.innerHTML=btn._t; }
-}
-
-$('b1').onclick=async()=>{
-  const b=$('b1'); setLoading(b,1); msg('Sending OTP...');
-  try{
-    const j=await api('send',{
-      api_id:$('aid').value.trim(),
-      api_hash:$('ah').value.trim(),
-      phone:$('ph').value.trim(),
-      add:$('add').checked
-    });
-    if(j.error){ msg(j.error,'e'); }
-    else { sid=j.sid; show('s2'); msg('OTP sent to your Telegram app','o'); }
-  }catch(e){ msg('Network error — try again','e'); }
-  setLoading(b,0);
-};
-
-$('b2').onclick=async()=>{
-  const b=$('b2'); setLoading(b,1); msg('Verifying...');
-  try{ done(await api('verify',{code:$('cd').value.replace(/\s/g,'')})); }
-  catch(e){ msg('Network error','e'); }
-  setLoading(b,0);
-};
-
-$('b3').onclick=async()=>{
-  const b=$('b3'); setLoading(b,1); msg('Signing in...');
-  try{ done(await api('password',{password:$('pw').value})); }
-  catch(e){ msg('Network error','e'); }
-  setLoading(b,0);
-};
-
-$('cp').onclick=()=>{
-  const v=$('out').value;
-  if(!v) return;
-  navigator.clipboard.writeText(v).then(()=>msg('Copied to clipboard ✅','o')).catch(()=>{
-    $('out').select(); document.execCommand('copy'); msg('Copied ✅','o');
-  });
-};
-
-$('again').onclick=()=>{
-  sid=''; $('cd').value=''; $('pw').value=''; $('out').value='';
-  show('s1'); msg('');
-};
-</script>
-</body>
-</html>"""
+$('b1').onclick=e=>call(e.target,'send',{...opt,api_id:$('aid').value.trim(),api_hash:$('ah').value.trim(),phone:$('ph').value.replace(/\s/g,'')});
+$('b2').onclick=e=>call(e.target,'verify',{code:$('cd').value.replace(/\D/g,'')});
+$('b3').onclick=e=>call(e.target,'password',{password:$('pw').value});
+$('cp').onclick=()=>{const o=$('out');o.select();(navigator.clipboard?navigator.clipboard.writeText(o.value):Promise.reject()).catch(()=>document.execCommand('copy'));msg('Copy ho gaya ✅','o');};
+document.querySelectorAll('.back').forEach(b=>b.onclick=()=>{sid='';['cd','pw','out'].forEach(i=>$(i).value='');show(1);msg('');});
+</script></body></html>"""
 
 
-def _web_is_admin_token(k):
-    """Sirf valid admin token hone par True. Public/empty k => False (auto-add disabled)."""
-    if not k:
-        return False
-    t = _WEB_TOKENS.get(k)
-    return bool(t.get("admin")) if isinstance(t, dict) else False
+_WEB_PHONE_AT: dict = {}
+
+
+def _web_pyrogram_string(client, api_id, me):
+    """Telethon login se Pyrogram v2 format ka string."""
+    import base64, struct
+    s = client.session
+    raw = struct.pack(">BI?256sQ?", s.dc_id, api_id, False, s.auth_key.key, me.id, bool(me.bot))
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
 async def _web_finish(st, client):
-    sess = client.session.save()
+    """Session sirf usi user ko lautta hai; server par kahin save nahi hota."""
     me = await client.get_me()
+    sess = _web_pyrogram_string(client, st["api_id"], me) if st["lib"] == "pyrogram" else client.session.save()
+    if not me.bot:
+        try: await client.send_message("me", f"🔑 {st['lib'].title()} string session (kisi ko mat do):\n\n{sess}", parse_mode=None)
+        except Exception: pass
     await client.disconnect(); _WEB_SESS.pop(st["sid"], None)
-    added = False
-    # 🔒 Sirf OWNER/ADMIN ke bheje link se hi session bot me 'jud' sakta hai aur bot live hota hai.
-    # Normal member ke link se SIRF string session milega — bot kabhi live nahi hoga is se.
-    if st.get("add") and st.get("admin_link"):
-        try:
-            DB.setdefault("ub_sessions", {})[str(me.id)] = sess; save_db()
-            added = bool(await _ub_extra_start(sess))
-        except Exception as e: print(f"[WEB] add fail: {type(e).__name__}")
-    return {"session": sess, "added": added}
+    return {"session": sess, "lib": st["lib"], "name": me.first_name or "Account"}
+
+
+_WEB_ERRORS = {
+    "PhoneNumberInvalidError": "Phone number galat hai. Country code ke saath likho (+91...).",
+    "PhoneCodeInvalidError": "OTP galat hai, dobara daalo.",
+    "PhoneCodeExpiredError": "OTP expire ho gaya. Shuru se karo.",
+    "PasswordHashInvalidError": "2-step password galat hai.",
+    "ApiIdInvalidError": "API ID / API Hash galat hai.",
+    "AccessTokenInvalidError": "Bot token galat hai.",
+}
 
 
 async def _web_api(path, d):
@@ -21377,35 +21110,49 @@ async def _web_api(path, d):
     for k_ in [k for k, v in _WEB_SESS.items() if now - v["t"] > 600]:
         try: await _WEB_SESS.pop(k_)["client"].disconnect()
         except Exception: pass
-    # Public access allowed. admin_link only if valid admin token provided (optional).
     if not TELETHON_OK: return {"error": "Server par Telethon install nahi hai."}
+    cl = None
     try:
         if path == "send":
-            if len(_WEB_SESS) >= 5: return {"error": "Abhi bahut requests hain, thodi der baad try karo."}
+            if len(_WEB_SESS) >= 25: return {"error": "Abhi bahut requests hain, thodi der baad try karo."}
             aid, ah, ph = str(d.get("api_id", "")), str(d.get("api_hash", "")), str(d.get("phone", ""))
-            if not (aid.isdigit() and re.fullmatch(r"[0-9a-fA-F]{32}", ah) and re.fullmatch(r"\+?\d{8,15}", ph)):
-                return {"error": "API ID / API Hash / phone sahi format me do."}
+            bot = d.get("kind") == "bot"
+            lib = "pyrogram" if d.get("lib") == "pyrogram" else "telethon"
+            ok = re.fullmatch(r"\d+:[\w-]{30,}" if bot else r"\+?\d{8,15}", ph)
+            if not (aid.isdigit() and len(aid) < 11 and re.fullmatch(r"[0-9a-fA-F]{32}", ah) and ok):
+                return {"error": "API ID / API Hash / " + ("bot token" if bot else "phone") + " sahi format me do."}
+            if not bot and now - _WEB_PHONE_AT.get(ph, 0) < 60:
+                return {"error": "Is number par abhi OTP bheja hai, 1 minute ruko."}
             cl = TelegramClient(StringSession(), int(aid), ah, **_rand_dev_kw())
             await cl.connect()
-            sent = await _safe_send_code(cl, ph)
-            sid = secrets.token_urlsafe(12)
-            _WEB_SESS[sid] = {"client": cl, "phone": ph, "hash": sent.phone_code_hash, "t": now, "add": bool(d.get("add")),
-                               "admin_link": _web_is_admin_token(d.get("k")), "sid": sid}
+            sid = secrets.token_urlsafe(18)
+            st = {"client": cl, "phone": ph, "t": now, "sid": sid, "lib": lib, "api_id": int(aid)}
+            if bot:
+                await cl.sign_in(bot_token=ph)
+                return await _web_finish(st, cl)
+            st["hash"] = (await _safe_send_code(cl, ph)).phone_code_hash
+            _WEB_PHONE_AT[ph] = now
+            _WEB_SESS[sid] = st
             return {"sid": sid}
-        st = _WEB_SESS.get(d.get("sid"))
-        if not st: return {"error": "Session expire ho gaya, dobara shuru karo."}
-        cl = st["client"]
+        st = _WEB_SESS.get(str(d.get("sid")))
+        if not st: return {"error": "Session expire ho gaya, shuru se karo."}
+        client = st["client"]
         if path == "verify":
-            try: await cl.sign_in(phone=st["phone"], code=str(d.get("code", "")), phone_code_hash=st["hash"])
+            try: await client.sign_in(phone=st["phone"], code=str(d.get("code", "")), phone_code_hash=st["hash"])
             except Exception as e:
-                if "password" in str(e).lower(): return {"need_password": True}
+                if type(e).__name__ == "SessionPasswordNeededError": return {"need_password": True}
                 raise
-            return await _web_finish(st, cl)
+            return await _web_finish(st, client)
         if path == "password":
-            await cl.sign_in(password=str(d.get("password", "")))
-            return await _web_finish(st, cl)
+            await client.sign_in(password=str(d.get("password", "")))
+            return await _web_finish(st, client)
     except Exception as e:
-        return {"error": f"{type(e).__name__}: {str(e)[:120]}"}
+        if cl is not None:                       # fail hua "send" => connection band
+            try: await cl.disconnect()
+            except Exception: pass
+        name = type(e).__name__
+        if name == "FloodWaitError": return {"error": f"Telegram ne roka hai, {getattr(e, 'seconds', 60)} second baad try karo."}
+        return {"error": _WEB_ERRORS.get(name, f"Fail ho gaya ({name})")}
     return {"error": "bad request"}
 
 
@@ -21432,7 +21179,7 @@ async def _web_conn(reader, writer):
             status, out = "404 Not Found", "not found"
         data = out.encode("utf-8")
         writer.write((f"HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len(data)}\r\nCache-Control: no-store\r\n"
-                      f"X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n").encode() + data)
+                      f"Content-Security-Policy: frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n").encode() + data)
         await writer.drain()
     except Exception:
         pass
@@ -21461,7 +21208,7 @@ async def cmd_idsession(update, context):
     if not base:
         await msg.reply_text(
             "❌ Website ka public address abhi set nahi hai.\n\n"
-            "Owner: hosting env me <code>SESSION_SITE_URL=https://tumhara-domain.com</code> set karke bot restart karo.",
+            "Render par bot ko <b>Web Service</b> ki tarah deploy karo, link apne aap banega.",
             parse_mode=ParseMode.HTML
         ); return
     url = base.rstrip("/") + "/"
@@ -21481,7 +21228,7 @@ async def cmd_idsession(update, context):
         f"<b>Website URL (hamesha open):</b>\n"
         f"<code>{html.escape(url)}</code>\n"
         f"━━━━━━━━━━━━━━━━\n\n"
-        f"📱 <b>Browser me Open</b> button dabao (Mini App ke liye HTTPS domain chahiye).\n"
+        f"📱 <b>Mini App</b> ya <b>Browser</b> button dabao.\n"
         f"Google/Gmail login nahi — seedha <b>phone number + OTP</b> se session banta hai.\n\n"
         f"1️⃣ API ID + API Hash (my.telegram.org)\n"
         f"2️⃣ Phone number (+91...)\n"
