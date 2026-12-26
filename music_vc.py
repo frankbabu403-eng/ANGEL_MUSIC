@@ -1,7 +1,7 @@
 """Group VC music: /play /skip /stop /queue /autoplay + assistant auto-join."""
 import asyncio, io, os, random, re, time, html
 import httpx
-from telegram import InlineKeyboardMarkup, InputMediaPhoto
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import CommandHandler, CallbackQueryHandler, ChatMemberHandler, ApplicationHandlerStop
 
 M = None                      # main module
@@ -13,6 +13,21 @@ LANGS = {"bhojpuri": ("bhojpuri", "bhojpuriya", "khesari", "pawan singh"), "hary
          "bengali": ("bengali", "bangla"), "english": ("english",), "hindi": ("hindi", "bollywood", "arijit")}
 
 
+MOODS = {"sad": ("sad", "dard", "bewafa", "judai", "broken"), "old": ("old", "purana", "purane", "90s", "kishore", "rafi", "lata"),
+         "romantic": ("romantic", "love", "pyar"), "dj": ("dj", "remix", "party"), "bhakti": ("bhakti", "bhajan", "aarti", "chalisa"),
+         "new": ("new", "latest", "naya")}
+ICONS = {"bhojpuri": "🌾", "haryanvi": "🐂", "punjabi": "🦁", "hindi": "🎬", "sad": "💔", "old": "📻",
+         "romantic": "💞", "dj": "🔊", "bhakti": "🙏", "new": "✨"}
+SINGERS = {"bhojpuri": ("khesari lal", "pawan singh", "shilpi raj", "neelkamal singh", "ritesh pandey"),
+           "hindi": ("arijit singh", "jubin nautiyal", "shreya ghoshal", "atif aslam", "neha kakkar"),
+           "punjabi": ("karan aujla", "diljit dosanjh", "ap dhillon", "guru randhawa"),
+           "haryanvi": ("renuka panwar", "sumit goswami", "masoom sharma")}
+OLD_SINGERS = ("kishore kumar", "mohammed rafi", "lata mangeshkar", "kumar sanu", "udit narayan")
+VOLUME = max(1, min(200, int(os.getenv("MUSIC_VOLUME", "160") or 160)))
+CACHE, LOADING, FOUND, JOINED, MAIN_IN = {}, {}, {}, {}, {}   # speed ke liye
+IST = 19800
+
+
 class Banned(Exception): pass
 class NoLink(Exception): pass
 
@@ -20,7 +35,7 @@ class NoLink(Exception): pass
 def st(cid):
     return S.setdefault(cid, {"q": [], "cur": None, "auto": False, "lang": "hindi", "hist": [], "count": 0,
                               "gen": 0, "lock": asyncio.Lock(), "msg": None, "bot": None, "paused": False,
-                              "muted": False, "start": 0, "elapsed": 0, "tick": None, "next": None})
+                              "muted": False, "mood": "", "vol": VOLUME, "start": 0, "elapsed": 0, "tick": None, "next": None})
 
 
 async def assistant():
@@ -35,10 +50,12 @@ async def assistant():
                 if not sess: raise RuntimeError("ASSISTANT_SESSION galat hai")
                 c = M._ub_client(sess)
                 A["call"] = None
+            fresh = A["client"] is not c or not c.is_connected()
             if not c.is_connected(): await c.connect()
-            if not await c.is_user_authorized():
+            if fresh and not await c.is_user_authorized():
                 A["client"] = None
                 raise RuntimeError("String session expire ho gaya, naya banao")
+            if fresh: A["me"] = None
             A["client"] = c
             if A["call"] is None:
                 M._ensure_ffmpeg()
@@ -48,12 +65,12 @@ async def assistant():
         else:
             clients = M._ub_all_clients()
             if not clients: raise RuntimeError("String session add nahi hua. Owner ASSISTANT_SESSION set kare.")
-            if A["client"] is None or not A["client"].is_connected(): A["client"] = clients[0][1]
+            if A["client"] is None or not A["client"].is_connected(): A["client"], A["me"] = clients[0][1], None
             A["call"] = await M._vc_ensure(A["client"])
         if A["hooked"] is not A["call"]:
             A["call"].on_update()(on_stream_update)
             A["hooked"] = A["call"]
-        A["me"] = await A["client"].get_me()
+        A["me"] = A["me"] or await A["client"].get_me()
     return A["client"], A["call"]
 
 
@@ -66,6 +83,7 @@ async def call_do(names, *args):
 
 async def ensure_joined(bot, chat):
     c, _ = await assistant()
+    if time.time() - JOINED.get(chat.id, 0) < 300: return
     try:
         m = await bot.get_chat_member(chat.id, A["me"].id)
         status = str(m.status)
@@ -89,6 +107,7 @@ async def ensure_joined(bot, chat):
             raise NoLink()
     try: await c.get_input_entity(chat.id)
     except Exception: await c.get_dialogs(limit=200)
+    JOINED[chat.id] = time.time()
 
 
 def join_error(e):
@@ -108,6 +127,11 @@ def detect_lang(text, old="hindi"):
 
 
 _SEEN = {}     # (chat_id, msg_id) -> time : group me kai bot hon to command ek hi chalaye
+
+
+def detect_mood(text):
+    low = (text or "").lower()
+    return next((k for k, words in MOODS.items() if any(re.search(rf"\b{w}\b", low) for w in words)), "")
 
 
 def claim(msg):
@@ -143,49 +167,68 @@ def track(item, by):
 
 
 async def search(q, by):
-    """API search + Annie direct-name fallback. Kabhi empty list mat chhodo agar key set hai."""
-    data = await M.fetch_music_search(q, 10)
-    if not isinstance(data, dict):
-        data = {}
-    res = data.get("results") or data.get("data") or []
-    out = [track(x, by) for x in res if isinstance(x, dict)]
-    if out:
-        return out
-    # Search list nahi mili — song name se seedha play (Annie /download url=NAME)
-    if getattr(M, "MUSIC_API_KEY", None) or getattr(M, "MUSIC_KEYS", None):
-        return [track({
-            "id": f"annie:{q}",
-            "title": q,
-            "channel": "AnnieMusic 🎵",
-            "duration": 0,
-            "url": q,
-            "source": "annie",
-        }, by)]
+    """Fast search: cache + 3.5s timeout, warna gaane ke naam se seedha download."""
+    key = q.lower().strip()
+    hit = FOUND.get(key)
+    if hit and time.time() - hit[0] < 1800: return [track(x, by) for x in hit[1]]
+    try: data = await asyncio.wait_for(M.fetch_music_search(q, 10), 3.5)
+    except asyncio.TimeoutError: data = {}
+    if not isinstance(data, dict): data = {}
+    res = [x for x in (data.get("results") or data.get("data") or []) if isinstance(x, dict)]
+    if res:
+        if len(FOUND) > 200: FOUND.clear()
+        FOUND[key] = (time.time(), res)
+        return [track(x, by) for x in res]
+    if getattr(M, "MUSIC_KEYS", None):
+        return [track({"id": f"annie:{q}", "title": q, "channel": "AnnieMusic 🎵", "url": q}, by)]
     return []
 
 
+def in_use(path):
+    return any(t and t.get("path") == path for s in S.values() for t in [s["cur"], *s["q"]])
+
+
+async def _fetch(key, t):
+    try:
+        path = (await M.music_fetch_file(t["id"], query_hint=t.get("url") or t["title"]))[0]
+        CACHE[key] = path
+        for k in list(CACHE)[:-15]:                       # sirf 15 gaane disk par
+            if not in_use(CACHE[k]):
+                try: os.remove(CACHE[k])
+                except OSError: pass
+                CACHE.pop(k, None)
+        return path
+    finally:
+        LOADING.pop(key, None)
+
+
 async def download(t):
-    if not (t["path"] and os.path.exists(t["path"])):
-        t["path"] = (await M.music_fetch_file(t["id"], query_hint=t.get("url") or t["title"]))[0]
-    return t["path"]
+    """Same gaana dobara = turant (cache). Ek gaana do baar download nahi hota."""
+    key = t.get("url") or t["id"] or t["title"]
+    path = CACHE.get(key)
+    if not (path and os.path.exists(path)):
+        task = LOADING.get(key)
+        if not task: task = LOADING[key] = asyncio.create_task(_fetch(key, t))
+        path = await asyncio.shield(task)
+    t["path"] = path
+    return path
 
 
 async def autoplay_pick(s):
-    lang = s["lang"]
-    queries = [f"new {lang} song", f"{lang} hit songs", f"{lang} romantic song", f"{lang} dj song",
-               f"latest {lang} gana", f"{lang} superhit song"]
+    lang, mood = s["lang"], s["mood"]
+    singers = OLD_SINGERS if mood == "old" and lang == "hindi" else SINGERS.get(lang, ("",))
+    kind = mood or random.choice(("new", "hit", "superhit"))
+    queries = [f"{lang} {kind} song {n}".strip() for n in singers] + [f"{lang} {kind} song", f"{lang} {kind} gana"]
     random.shuffle(queries)
     for q in queries[:3]:
-        found = [t for t in await search(q, "Autoplay 🔁") if t["title"].lower() not in s["hist"] and t["dur"] < 900]
-        if found: return random.choice(found[:6])
+        found = [t for t in await search(q, "Autoplay") if t["title"].lower() not in s["hist"] and t["dur"] < 900]
+        if found:
+            t = random.choice(found[:6]); t.update(lang=lang, mood=mood); return t
     return None
 
 
 def cleanup(t):
-    if t and t.get("path"):
-        try: os.remove(t["path"])
-        except OSError: pass
-        t["path"] = None
+    if t: t["path"] = None              # file cache me rehti hai (15 tak)
 
 
 # ── now playing card ──
@@ -230,72 +273,124 @@ def position(s):
     return s["elapsed"] + (0 if s["paused"] else time.time() - s["start"])
 
 
-def progress_bar(pos, dur, width=16):
-    """Colorful unicode progress bar — kitna baja, kitna baki."""
-    if not dur or dur <= 0:
-        return "🟣" + "・" * (width - 1)
-    pct = max(0.0, min(1.0, pos / dur))
-    filled = int(round(pct * width))
-    # gradient-ish: filled = solid, tip = ball, rest = dots
-    if filled <= 0:
-        bar = "⚪" + "・" * (width - 1)
-    elif filled >= width:
-        bar = "🟢" * width
-    else:
-        bar = "🟢" * max(0, filled - 1) + "🔵" + "・" * (width - filled)
-    return bar
-
-
 def caption(s):
-    t = s["cur"]; dur = t["dur"] or 0; pos = min(position(s), dur) if dur else position(s)
-    bar = progress_bar(pos, dur, 16)
-    pct = int(100 * pos / dur) if dur else 0
-    status = ""
-    if s.get("paused"): status += "\n⏸ <b>Paused</b>"
-    if s.get("muted"): status += "\n🔇 <b>Muted</b>"
-    return (
-        f"🎵 <b>{html.escape(t['title'][:90])}</b>\n"
-        f"🎤 {html.escape(t['artist'][:50])}\n"
-        f"🙋 Request by: {html.escape(t['by'][:40])}\n\n"
-        f"<code>{clock(pos)}  {bar}  {clock(dur) if dur else '--:--'}</code>\n"
-        f"📊 Progress: <b>{pct}%</b>  •  ⏱ {clock(pos)} / {clock(dur) if dur else 'LIVE'}\n\n"
-        f"🎧 Played: <b>{s['count']}</b>  •  📜 Queue: <b>{len(s['q'])}</b>\n"
-        f"🔁 Autoplay: <b>{'ON ✅' if s['auto'] else 'OFF ❌'}</b> ({s['lang'].title()})"
-        + status
-    )
+    t = s["cur"]
+    title = html.escape(t["title"][:70])
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", t["id"]): title = f'<a href="https://youtu.be/{t["id"]}">{title}</a>'
+    tags = [x for x in (s["lang"], s["mood"]) if x]
+    mood = " • ".join(f"{ICONS.get(x, '🎶')} {x.upper()}" for x in tags)
+    head = "⏸ ᴘᴀᴜsᴇᴅ" if s["paused"] else "➲ sᴛᴀʀᴛᴇᴅ sᴛʀᴇᴀᴍɪɴɢ"
+    return (f"<b>{head} |</b>\n\n"
+            f"<blockquote>❍ <b>ᴛɪᴛʟᴇ :</b> {title}\n"
+            f"❍ <b>ᴅᴜʀᴀᴛɪᴏɴ :</b> {clock(t['dur']) + ' ᴍɪɴᴜᴛᴇs' if t['dur'] else 'ʟɪᴠᴇ'}\n"
+            f"❍ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :</b> {html.escape(t['by'][:40])}\n"
+            f"❍ <b>ᴍᴏᴏᴅ :</b> {mood}</blockquote>\n"
+            f"<blockquote>⚡ <b>ᴍᴀᴅᴇ ʙʏ :</b> {html.escape(M.DEVELOPER)}</blockquote>")
+
+
+def btn(text, key, style):
+    try: return InlineKeyboardButton(text, callback_data=f"mp:{key}", api_kwargs={"style": style})
+    except TypeError: return InlineKeyboardButton(text, callback_data=f"mp:{key}")
 
 
 def buttons(s):
-    b = lambda text, k: M.IKB(text, callback_data=f"mp:{k}")
+    dur = s["cur"]["dur"] if s["cur"] else 0
+    pos = min(position(s), dur) if dur else position(s)
+    n = int(10 * pos / dur) if dur else 5
+    bar = f"{clock(pos)} {'━' * n}♬{'─' * (10 - n)} {clock(dur) if dur else 'LIVE'}"
     return InlineKeyboardMarkup([
-        [b("▶️ Play" if s["paused"] else "⏸ Pause", "pause"), b("⏭ Skip", "skip"), b("⏹ Stop", "stop")],
-        [b("🔊 Unmute" if s["muted"] else "🔇 Mute", "mute"), b(f"🔁 Autoplay {'✅' if s['auto'] else '❌'}", "auto")],
-        [b("📜 Queue", "queue"), b("❌ Close", "close")]])
+        [btn(bar, "time", "primary")],
+        [btn("▷", "resume", "success"), btn("II", "pause", "primary"), btn("↻", "replay", "primary"),
+         btn("⏭", "skip", "primary"), btn("▢", "stop", "danger")],
+        [btn(f"🔁 ᴀᴜᴛᴏᴘʟᴀʏ : {'ᴏɴ ✅' if s['auto'] else 'ᴏғғ ❌'}", "auto", "success" if s["auto"] else "danger")],
+        [btn("✘ ᴄʟᴏsᴇ ✘", "close", "danger")]])
 
 
-async def refresh_card(cid):
+async def refresh_card(cid, full=True):
     s = st(cid)
     if s["msg"] and s["cur"]:
-        try: await s["msg"].edit_caption(caption(s), parse_mode="HTML", reply_markup=buttons(s))
+        try:
+            if not full: await s["msg"].edit_reply_markup(reply_markup=buttons(s))
+            elif s["msg"].photo: await s["msg"].edit_caption(caption(s), parse_mode="HTML", reply_markup=buttons(s))
+            else: await s["msg"].edit_text(caption(s), parse_mode="HTML", reply_markup=buttons(s))
         except Exception: pass
 
 
 async def ticker(cid, gen):
     s = st(cid)
     while s["gen"] == gen and s["cur"]:
-        await asyncio.sleep(12)
-        if s["paused"]: continue
-        dur = s["cur"]["dur"] if s["cur"] else 0
+        await asyncio.sleep(15)
+        if s["gen"] != gen or s["paused"] or not s["cur"]: continue
+        dur = s["cur"]["dur"]
         if dur and position(s) > dur + 8:          # stream-end event miss ho jaye to
             asyncio.create_task(advance(cid, gen)); return
-        await refresh_card(cid)
+        await refresh_card(cid, full=False)
+
+
+# ── raat 12 baje (IST) safai ──
+def remember(bot, msg):
+    """Music ke message turant delete nahi hote; raat 12 baje ek saath."""
+    if msg:
+        M.DB.setdefault("music_msgs", []).append([bot.id, msg.chat_id, msg.message_id])
+        M._save_soon(10)
+
+
+async def purge():
+    items = M.DB.get("music_msgs", [])
+    M.DB["music_msgs"] = []; M._save_soon(2)
+    live = {s["msg"].message_id for s in S.values() if s["msg"] and s["cur"]}
+    for bid, cid, mid in items:
+        if mid in live:
+            M.DB["music_msgs"].append([bid, cid, mid]); continue
+        bot = M._bot_by_id(bid)
+        if bot and bot.id == bid:
+            try: await bot.delete_message(cid, mid)
+            except Exception: pass
+            await asyncio.sleep(0.05)
+
+
+async def midnight_loop():
+    while True:
+        await asyncio.sleep(86400 - (time.time() + IST) % 86400 + 1)
+        try: await purge()
+        except Exception as e: print(f"[MUSIC-VC] purge: {e}")
 
 
 async def drop_card(s):
+    """Purana card group me rehta hai, sirf uske buttons hatte hain."""
     if s["msg"]:
-        try: await s["msg"].delete()
+        msg, s["msg"] = s["msg"], None
+        try: await msg.edit_reply_markup(reply_markup=None)
         except Exception: pass
-        s["msg"] = None
+
+
+async def send_card(s, cid):
+    t, bot = s["cur"], s["bot"]
+    for photo in (t["thumb"], "card"):                    # thumbnail URL sabse fast
+        if not photo: continue
+        try:
+            if photo == "card": photo = await card(t)
+            s["msg"] = await bot.send_photo(cid, photo, caption=caption(s), parse_mode="HTML", reply_markup=buttons(s))
+            break
+        except Exception as e: print(f"[MUSIC-VC] card: {e}")
+    else:
+        try: s["msg"] = await bot.send_message(cid, caption(s), parse_mode="HTML", reply_markup=buttons(s))
+        except Exception: pass
+    remember(bot, s["msg"])
+
+
+async def stream(cid, path):
+    """VC me bajao. MEDIUM quality = kam CPU, atakta/dheere nahi; volume tez."""
+    _, call = await assistant()
+    from pytgcalls.types import MediaStream
+    kw = {"video_flags": MediaStream.Flags.IGNORE}
+    try:
+        from pytgcalls.types import AudioQuality
+        kw["audio_parameters"] = AudioQuality.MEDIUM
+    except ImportError: pass
+    await call.play(cid, MediaStream(path, **kw))
+    try: await call_do(("change_volume_call",), cid, st(cid)["vol"])
+    except Exception as e: print(f"[MUSIC-VC] volume: {type(e).__name__}")
 
 
 async def prefetch(s):
@@ -320,9 +415,7 @@ async def advance(cid, gen=None):
                 path = await download(t)
                 if mine != s["gen"]: cleanup(t); return
                 if not t["dur"]: t["dur"] = int(await M._vc_duration(path, 0) or 0)
-                _, call = await assistant()
-                from pytgcalls.types import MediaStream
-                await call.play(cid, MediaStream(path, video_flags=MediaStream.Flags.IGNORE))
+                await stream(cid, path)
                 if mine != s["gen"]:                # beech me /stop aa gaya
                     await leave(cid); cleanup(t); return
             except Exception as e:
@@ -336,16 +429,15 @@ async def advance(cid, gen=None):
                 continue
             s.update(cur=t, start=time.time(), elapsed=0, paused=False, muted=False, count=s["count"] + 1)
             s["hist"] = (s["hist"] + [t["title"].lower()])[-40:]
-            try:
-                s["msg"] = await s["bot"].send_photo(cid, await card(t), caption=caption(s), parse_mode="HTML", reply_markup=buttons(s))
-            except Exception as e:
-                print(f"[MUSIC-VC] card: {e}")
-                try: s["msg"] = None; await s["bot"].send_message(cid, caption(s), parse_mode="HTML", reply_markup=buttons(s))
-                except Exception: pass
+            s.update(lang=t.get("lang") or s["lang"], mood=t.get("mood", s["mood"]))
+            await send_card(s, cid)
             s["tick"] = asyncio.create_task(ticker(cid, mine))
             asyncio.create_task(prefetch(s))
             return
         await leave(cid)                            # queue khatam => turant VC se bahar
+        if s["bot"]:
+            try: remember(s["bot"], await s["bot"].send_message(cid, "✘ sᴛʀᴇᴀᴍ ᴇɴᴅᴇᴅ — /play se naya gaana lagao 🎵"))
+            except Exception: pass
 
 
 async def leave(cid):
@@ -388,7 +480,12 @@ async def control(cid, key):
         await advance(cid, s["gen"]); return "⏭ Skip"
     if key == "stop":
         await stop(cid); return "⏹ Band kar diya"
-    if key == "pause":
+    if key == "replay":
+        await stream(cid, await download(s["cur"]))
+        s.update(start=time.time(), elapsed=0, paused=False)
+        await refresh_card(cid); return "↻ Dobara shuru"
+    if key in ("pause", "resume"):
+        if (key == "resume") != s["paused"]: return "👍 Pehle se hi aisa hai"
         if s["paused"]:
             await call_do(("resume", "resume_stream"), cid); s["start"] = time.time(); s["paused"] = False
         else:
@@ -404,13 +501,25 @@ async def control(cid, key):
 # ── commands ──
 async def cmd_play(update, context):
     msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
-    q = " ".join(context.args or []).strip()
-    if not q: await msg.reply_text("🎵 Use: /play gaane ka naam"); return
-    note = await msg.reply_text(f"🔍 Dhoondh rahi hoon ▰▱▱▱\n🎵 {q[:80]}")
+    bot, q = context.bot, " ".join(context.args or []).strip()
+    # send_message (reply nahi): koi dusra bot command delete kar de tab bhi chalega
+    if not q: await bot.send_message(chat.id, "🎵 Use: /play gaane ka naam"); return
+    note = await bot.send_message(chat.id, f"🔍 Dhoondh rahi hoon ▰▱▱▱\n🎵 {q[:80]}")
+    s = st(chat.id)
+    lang, mood = detect_lang(q, ""), detect_mood(q)
+
+    async def find():
+        found = await search(q, user.first_name or "User")
+        if found:
+            t = found[0]
+            t["lang"] = lang or detect_lang(t["title"], s["lang"])
+            t["mood"] = mood or detect_mood(t["title"])
+            asyncio.create_task(download(t)).add_done_callback(lambda x: x.cancelled() or x.exception())
+        return found
+
     anim = asyncio.create_task(animate(note, q))
-    try:                                    # join aur search ek saath => jaldi
-        joined, found = await asyncio.gather(
-            ensure_joined(context.bot, chat), search(q, user.first_name or "User"), return_exceptions=True)
+    try:                                    # join, search aur download ek saath => jaldi
+        joined, found = await asyncio.gather(ensure_joined(bot, chat), find(), return_exceptions=True)
     finally:
         anim.cancel()
         try: await anim
@@ -422,27 +531,45 @@ async def cmd_play(update, context):
     if err:
         await note.edit_text(f"❌ {str(err)[:150] or type(err).__name__}"); return
     if not found:
-        await note.edit_text(
-            "❌ <b>Ye gaana nahi mila.</b>\n"
-            "Naam ke saath singer bhi likho.\n"
-            "Example: <code>/play Kesariya Arijit Singh</code>\n\n"
-            "Agar phir bhi fail ho: env me <b>MUSIC_API_KEY</b> set karo "
-            "(https://api.alonexraj.shop/account → Generate → restart)",
-            parse_mode="HTML",
-        )
-        return
-    try: await note.edit_text(f"✅ Mil gaya: {found[0]['title'][:80]}\n⏳ Load ho raha hai...")
-    except Exception: pass
-    s = st(chat.id); s["bot"] = context.bot
-    s["lang"] = detect_lang(f"{q} {found[0]['title']}", s["lang"])
+        await note.edit_text("❌ <b>Ye gaana nahi mila.</b>\nNaam ke saath singer bhi likho.", parse_mode="HTML"); return
+    s["bot"] = bot
     if len(s["q"]) >= 30: await note.edit_text("📜 Queue full hai (30)."); return
     s["q"].append(found[0])
     if s["cur"] or s["lock"].locked():
         await note.edit_text(f"➕ Queue #{len(s['q'])}: {found[0]['title'][:80]}")
-        await refresh_card(chat.id); return
+        remember(bot, note)
+        await refresh_card(chat.id, full=False); return
+    try: await note.edit_text(f"⚡ Load ho raha hai: {found[0]['title'][:80]}")
+    except Exception: pass
     await advance(chat.id)
     try: await note.delete()
     except Exception: pass
+
+
+async def cmd_volume(update, context):
+    chat = update.effective_chat
+    if not await M._is_group_admin(context, chat, update.effective_user.id): return
+    s = st(chat.id)
+    try: s["vol"] = max(1, min(200, int(context.args[0])))
+    except (IndexError, ValueError):
+        await context.bot.send_message(chat.id, f"🔊 Volume: {s['vol']}\nUse: /volume 1-200"); return
+    if s["cur"]:
+        try: await call_do(("change_volume_call",), chat.id, s["vol"])
+        except Exception:
+            await context.bot.send_message(chat.id, "❌ Assistant ko 'Manage Video Chats' permission do"); return
+    await context.bot.send_message(chat.id, f"🔊 Volume {s['vol']}")
+
+
+HELP = ("🎵 <b>ᴍᴜsɪᴄ ᴄᴏᴍᴍᴀɴᴅs</b>\n\n"
+        "<blockquote>/play naam — gaana bajao\n/skip /next — agla gaana\n/pause /resume — roko / chalao\n"
+        "/stop /end — band karo\n/queue — line dekho\n/autoplay — apne aap agla\n/volume 1-200 — awaaz\n"
+        "/vcmute /vcunmute — mute\n/refresh — atak jaye to</blockquote>\n"
+        "💡 Example: <code>/play bhojpuri sad song</code>")
+
+
+async def cmd_musicmenu(update, context):
+    await context.bot.send_message(update.effective_chat.id, HELP, parse_mode="HTML")
+    raise ApplicationHandlerStop
 
 
 async def skip(cid, name):
@@ -450,8 +577,8 @@ async def skip(cid, name):
     if not s["cur"]: return "Abhi kuch nahi baj raha"
     old, bot = s["cur"]["title"][:60], s["bot"]
     had_next = bool(s["q"]) or s["auto"]
-    await bot.send_message(cid, f"⏭ {name[:30]} ne skip kiya: {old}\n"
-                           + ("⏳ Agla gaana aa raha hai..." if had_next else "📭 Queue khali hai, VC se ja rahi hoon 👋"))
+    remember(bot, await bot.send_message(cid, f"⏭ {name[:30]} ne skip kiya: {old}\n"
+                                         + ("⏳ Agla gaana aa raha hai..." if had_next else "📭 Queue khali hai, VC se ja rahi hoon 👋")))
     await advance(cid, s["gen"])
     return ""
 
@@ -461,16 +588,16 @@ async def cmd_control(update, context):
     name = msg.text.split()[0][1:].split("@")[0].lower()
     key = {"skip": "skip", "next": "skip", "stop": "stop", "end": "stop", "pause": "pause", "resume": "pause",
            "vcmute": "mute", "vcunmute": "mute", "autoplay": "auto", "queue": "queue"}[name]
-    s = st(cid); s["bot"] = context.bot
+    s = st(cid); s["bot"] = s["bot"] or context.bot
     if (name == "resume" and not s["paused"]) or (name == "pause" and s["paused"]) \
             or (name == "vcmute" and s["muted"]) or (name == "vcunmute" and not s["muted"]):
-        await msg.reply_text("👍 Pehle se hi aisa hai"); return
+        await context.bot.send_message(cid, "👍 Pehle se hi aisa hai"); return
     if key != "queue" and not await M._is_group_admin(context, update.effective_chat, update.effective_user.id):
-        await msg.reply_text("❌ Ye sirf group admin kar sakte hain"); return
+        await context.bot.send_message(cid, "❌ Ye sirf group admin kar sakte hain"); return
     try:
         text = await (skip(cid, update.effective_user.first_name or "Admin") if key == "skip" else control(cid, key))
-        if text: await msg.reply_text(text)
-    except Exception as e: await msg.reply_text(f"❌ {str(e)[:120]}")
+        if text: await context.bot.send_message(cid, text)
+    except Exception as e: await context.bot.send_message(cid, f"❌ {str(e)[:120]}")
 
 
 async def cmd_refresh(update, context):
@@ -503,6 +630,11 @@ async def cmd_restart(update, context):
 async def on_button(update, context):
     q = update.callback_query
     chat, key = q.message.chat, q.data[3:]
+    if key == "help":
+        await q.answer(); await context.bot.send_message(chat.id, HELP, parse_mode="HTML")
+        raise ApplicationHandlerStop
+    if key == "time":
+        await q.answer(); return
     if key != "queue" and not await M._is_group_admin(context, chat, q.from_user.id):
         await q.answer("Sirf group admin", show_alert=True); return
     try:
@@ -514,7 +646,7 @@ async def on_button(update, context):
                 await context.bot.unban_chat_member(chat.id, A["me"].id, only_if_banned=True)
             await ensure_joined(context.bot, await context.bot.get_chat(chat.id))
             await q.answer("✅ Ho gaya"); await q.edit_message_text("✅ Assistant group me aa gaya. Ab /play karo."); return
-        s = st(chat.id); s["bot"] = context.bot
+        s = st(chat.id); s["bot"] = s["bot"] or context.bot
         if key == "skip":
             await q.answer("⏭ Skip"); await skip(chat.id, q.from_user.first_name or "Admin"); return
         await q.answer((await control(chat.id, key))[:190], show_alert=key == "queue")
@@ -533,12 +665,31 @@ async def on_added(update, context):
     except Exception as e: print(f"[MUSIC-VC] auto-join: {type(e).__name__}")   # /play par user ko batayenge
 
 
+async def should_answer(bot, chat_id):
+    """Group me main bot ho to sirf wahi bajaye; clone chup. Jo bot baja raha hai wahi controls le."""
+    main = (M.MAIN_APP.get("app") or None)
+    main = main.bot if main else None
+    if main and bot.id != main.id:
+        at, inside = MAIN_IN.get(chat_id, (0, False))
+        if time.time() - at > 60:
+            try:
+                m = await main.get_chat_member(chat_id, main.id)
+                inside = str(m.status) not in ("left", "kicked")
+            except Exception: inside = False
+            MAIN_IN[chat_id] = (time.time(), inside)
+        if inside: return False
+    s = st(chat_id)
+    if s["cur"] and s["bot"] and s["bot"].id != bot.id and not (main and bot.id == main.id): return False
+    return True
+
+
 def only_group(fn):
     async def run(update, context):
         if not update.effective_message or update.effective_chat.type not in GROUPS or not update.effective_user: return
         # /stop: music na baj raha ho to purana tag-stop chalne do
         if update.effective_message.text.lower().startswith("/stop") and not st(update.effective_chat.id)["cur"]: return
-        if claim(update.effective_message): await fn(update, context)
+        if await should_answer(context.bot, update.effective_chat.id) and claim(update.effective_message):
+            await fn(update, context)
         raise ApplicationHandlerStop
     return run
 
@@ -546,9 +697,10 @@ def only_group(fn):
 def setup(app, main_module):
     global M
     M = main_module
-    for names, fn in ((["play"], cmd_play), (["refresh"], cmd_refresh),
+    for names, fn in ((["play"], cmd_play), (["refresh"], cmd_refresh), (["volume"], cmd_volume),
                       (["skip", "next", "stop", "end", "pause", "resume", "vcmute", "vcunmute", "autoplay", "queue"], cmd_control)):
         app.add_handler(CommandHandler(names, only_group(fn)), group=-7)
+    app.add_handler(CommandHandler(["musicmenu", "mhelp"], cmd_musicmenu), group=-7)
     app.add_handler(CommandHandler(["restart", "reboot"], cmd_restart), group=-7)
     app.add_handler(CallbackQueryHandler(on_button, pattern=r"^mp:"), group=-7)
     app.add_handler(ChatMemberHandler(on_added, ChatMemberHandler.MY_CHAT_MEMBER), group=3)

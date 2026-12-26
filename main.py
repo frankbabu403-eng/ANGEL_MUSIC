@@ -141,6 +141,7 @@ from telegram import (
 from telegram import LinkPreviewOptions, ReplyParameters
 from telegram.constants import ParseMode, ChatAction
 _NOPREV = LinkPreviewOptions(is_disabled=True)
+from telegram.ext import Defaults
 from telegram.ext import (
     Application, CommandHandler, MessageHandler,
     CallbackQueryHandler, filters, ContextTypes,
@@ -3298,6 +3299,7 @@ def welcome_menu(uid=None):
         [IKB("💎 ✨ Full Hub ✨ 💎", callback_data="w_hub")],
         [IKB("📖 All Features / .help 🌸", callback_data="help_menu")],
         [IKB("🎮 Games 🎯", callback_data="menu_games"), IKB("🎵 Music 🎧", callback_data="menu_music")],
+        [IKB("🎛 Music Commands 🎶", callback_data="mp:help")],
         [IKB("🎙 Voice Lab 🎤", callback_data="feat:voice"), IKB("🔘 Button Maker 💕", callback_data="feat:btn")],
         [IKB("💰 Wallet ✨", callback_data="prof_bal"), IKB("👤 Profile 💕", callback_data="menu_profile")],
         [IKB("🛠 Tools 🧰", callback_data="help:tools"), IKB("👮 Admin 🛡", callback_data="help:admin")],
@@ -12356,9 +12358,10 @@ async def _event_expire(context, chat_id, ev):
     if EVENTS.get(chat_id) is not ev: return          # jeet chuka / band ho gaya / replace ho gaya
     EVENTS.pop(chat_id, None)
     try:
-        await context.bot.send_message(chat_id, box("⌛ EVENT KHATAM",
+        end = await context.bot.send_message(chat_id, box("⌛ EVENT KHATAM",
             f"<blockquote>Aww, kisi ne guess nahi kiya 🥺\nSecret number tha <b>{ev['num']}</b>\nAgla event jaldi aayega, ready raho ✨</blockquote>"),
             parse_mode=ParseMode.HTML)
+        DB.setdefault("event_msgs", {}).setdefault(str(chat_id), []).append(end.message_id); _save_soon(10)
     except Exception: pass
 
 
@@ -12382,6 +12385,11 @@ async def start_event(context, chat_id, prize=None, lo=None, hi=None, minutes=No
     if m is None or getattr(m, "message_id", None) is None:
         return False                                           # bhej nahi paye (permission/topic) => chup chaap skip
     ev["mid"] = m.message_id
+    old = DB.setdefault("event_msgs", {}).pop(str(chat_id), [])
+    DB["event_msgs"][str(chat_id)] = [m.message_id]; _save_soon(10)
+    for mid in old:
+        try: await context.bot.delete_message(chat_id, mid)
+        except Exception: pass
     EVENTS[chat_id] = ev
     _bg(_event_expire(context, chat_id, ev))
     return True
@@ -13475,6 +13483,8 @@ _CMD_DESC.update(dict(_EXTRA_CMDS))
 _have = {c for c, _ in BOT_COMMANDS}
 for _i, (_c, _d) in enumerate([x for x in _EXTRA_CMDS if x[0] not in _have]):
     BOT_COMMANDS.insert(6 + _i, (_c, _d))
+BOT_COMMANDS[2:2] = [("play", "Gaana bajao 🎵"), ("skip", "Agla gaana"), ("pause", "Gaana roko"), ("resume", "Gaana chalao"),
+                     ("queue", "Gaano ki line"), ("volume", "Awaaz 1-200"), ("musicmenu", "Music ke saare commands")]
 BOT_COMMANDS = list({c: (c, d) for c, d in BOT_COMMANDS}.values())[:100]   # Telegram limit: menu me max 100 (baaki commands type karke chalte hain, /help me sab hain)
 
 
@@ -16833,6 +16843,8 @@ async def post_init(app):
         _bg(_ub_watchdog())       # ♻️ account offline ho to apne aap dobara chalu
     _bg(_web_start())         # 🌐 string-session website
     _bg(_load_monitor_loop(app))  # 🧹 silent memory cleanup (koi report nahi)
+    import music_vc
+    _bg(music_vc.midnight_loop())   # 🌙 raat 12 baje music messages saaf
     _bg(_vc_notify_loop())    # 🔔 VC join/left notice (3 sec me delete)
     _bg(backup_loop(app))     # 💾 DB ka Telegram backup (redeploy ke baad bhi sab yaad)
     _bg(_keep_alive(app))     # 🛡️ raat ko host sleep / silent death se bachao
@@ -22211,6 +22223,7 @@ def _build_app(token):
     request = HTTPXRequest(connection_pool_size=32, connect_timeout=30.0, read_timeout=45.0, write_timeout=45.0, pool_timeout=30.0)
     updates_request = HTTPXRequest(connection_pool_size=4, connect_timeout=30.0, read_timeout=60.0, write_timeout=45.0, pool_timeout=30.0)
     _b = Application.builder().token(token).request(request).get_updates_request(updates_request).concurrent_updates(True).post_init(post_init)
+    _b = _b.defaults(Defaults(allow_sending_without_reply=True))
     if LOCAL_BOT_API:        # telegram-bot-api server ho to 2 GB tak files upload ho sakti hain
         _b = _b.base_url(f"{LOCAL_BOT_API}/bot").base_file_url(f"{LOCAL_BOT_API}/file/bot").local_mode(True)
     app = _b.build()
