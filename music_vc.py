@@ -25,6 +25,8 @@ SINGERS = {"bhojpuri": ("khesari lal", "pawan singh", "shilpi raj", "neelkamal s
 OLD_SINGERS = ("kishore kumar", "mohammed rafi", "lata mangeshkar", "kumar sanu", "udit narayan")
 VOLUME = max(1, min(200, int(os.getenv("MUSIC_VOLUME", "160") or 160)))
 CACHE, LOADING, FOUND, JOINED, MAIN_IN = {}, {}, {}, {}, {}   # speed ke liye
+ADMINS, VOTES = {}, {}
+VOTES_NEEDED = max(1, int(os.getenv("MUSIC_VOTES", "5") or 5))
 IST = 19800
 
 
@@ -141,18 +143,6 @@ def claim(msg):
     if key in _SEEN: return False
     _SEEN[key] = now
     return True
-
-
-async def animate(note, q):
-    """Dhoondhte waqt badalte styles."""
-    frames = ("🔍 Dhoondh rahi hoon ▰▱▱▱", "🎧 Beat pakad rahi hoon ▰▰▱▱",
-              "🎼 Sur mila rahi hoon ▰▰▰▱", "✨ Bas aa gaya ▰▰▰▰")
-    i = 0
-    while True:
-        await asyncio.sleep(1.2)
-        i += 1
-        try: await note.edit_text(f"{frames[i % 4]}\n🎵 {q[:80]}")
-        except Exception: pass
 
 
 def track(item, by):
@@ -283,7 +273,7 @@ def caption(s):
     return (f"<b>{head} |</b>\n\n"
             f"<blockquote>❍ <b>ᴛɪᴛʟᴇ :</b> {title}\n"
             f"❍ <b>ᴅᴜʀᴀᴛɪᴏɴ :</b> {clock(t['dur']) + ' ᴍɪɴᴜᴛᴇs' if t['dur'] else 'ʟɪᴠᴇ'}\n"
-            f"❍ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :</b> {html.escape(t['by'][:40])}\n"
+            f"❍ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :</b> {t.get('by_html') or html.escape(t['by'][:40])}\n"
             f"❍ <b>ᴍᴏᴏᴅ :</b> {mood}</blockquote>\n"
             f"<blockquote>⚡ <b>ᴍᴀᴅᴇ ʙʏ :</b> {html.escape(M.DEVELOPER)}</blockquote>")
 
@@ -436,7 +426,7 @@ async def advance(cid, gen=None):
             return
         await leave(cid)                            # queue khatam => turant VC se bahar
         if s["bot"]:
-            try: remember(s["bot"], await s["bot"].send_message(cid, "✘ sᴛʀᴇᴀᴍ ᴇɴᴅᴇᴅ — /play se naya gaana lagao 🎵"))
+            try: remember(s["bot"], await s["bot"].send_message(cid, ended_text(), parse_mode="HTML"))
             except Exception: pass
 
 
@@ -498,13 +488,85 @@ async def control(cid, key):
     return ""
 
 
+# ── naam, cards, admin, voting ──
+def mention(user, message=None):
+    if message is not None and getattr(message, "sender_chat", None) and message.sender_chat.id == message.chat_id:
+        return "ᴀɴᴏɴʏᴍᴏᴜs ᴀᴅᴍɪɴ"
+    return f'<a href="tg://user?id={user.id}">{html.escape((user.first_name or "User")[:40])}</a>'
+
+
+def queue_card(t, pos):
+    title = html.escape(t["title"][:70])
+    return (f"<b>➲ ᴀᴅᴅᴇᴅ ᴛᴏ ǫᴜᴇᴜᴇ ᴀᴛ #{pos}</b>\n\n"
+            f"<blockquote>≛ <b>ᴛɪᴛʟᴇ :</b> {title}\n"
+            f"≛ <b>ᴅᴜʀᴀᴛɪᴏɴ :</b> {clock(t['dur']) + ' ᴍɪɴᴜᴛᴇs' if t['dur'] else 'ʟɪᴠᴇ'}\n"
+            f"≛ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :</b> {t.get('by_html') or html.escape(t['by'][:40])}</blockquote>")
+
+
+def queue_buttons():
+    return InlineKeyboardMarkup([
+        [btn("▷", "resume", "success"), btn("II", "pause", "primary"), btn("⏭", "skip", "primary"), btn("▢", "stop", "danger")],
+        [btn("✘ ᴄʟᴏsᴇ ✘", "close", "danger")]])
+
+
+def ended_text(by="", word="ᴇɴᴅᴇᴅ/sᴛᴏᴩᴩᴇᴅ"):
+    return f"⌦ <b>sᴛʀᴇᴀᴍ {word}</b> ♪" + (f"\n│\n└❐ <b>ʙʏ :</b> {by} ♫." if by else "")
+
+
+async def is_admin(bot, chat_id, user_id, message=None):
+    if message is not None and getattr(message, "sender_chat", None) and message.sender_chat.id == chat_id:
+        return True                                   # anonymous admin
+    if user_id in M.ADMIN_IDS: return True
+    at, ids = ADMINS.get(chat_id, (0, set()))
+    if time.time() - at > 600:
+        try:
+            ids = {m.user.id for m in await bot.get_chat_administrators(chat_id)}
+            ADMINS[chat_id] = (time.time(), ids)
+        except Exception as e:
+            print(f"[MUSIC-VC] admins: {type(e).__name__}"); return False
+    return user_id in ids
+
+
+def vote_text():
+    return ("<b>ᴀᴅᴍɪɴ ʀɪɢʜᴛs ɴᴇᴇᴅᴇᴅ</b>\n\nʀᴇғʀᴇsʜ ᴀᴅᴍɪɴ ᴄᴀᴄʜᴇ ᴠɪᴀ : /reload\n\n"
+            f"» {VOTES_NEEDED} ᴠᴏᴛᴇs ɴᴇᴇᴅᴇᴅ ғᴏʀ ᴘᴇʀғᴏʀᴍɪɴɢ ᴛʜɪs ᴀᴄᴛɪᴏɴ.")
+
+
+def vote_kb(key, count=0):
+    label = "ᴠᴏᴛᴇ" + (f"  {count}/{VOTES_NEEDED}" if count else "")
+    return InlineKeyboardMarkup([[btn(label, f"vote:{key}", "primary")]])
+
+
+async def ask_vote(bot, cid, key):
+    s = st(cid)
+    v = VOTES.get((cid, key))
+    if v and v["gen"] == s["gen"] and time.time() - v["at"] < 180: return    # pehle se chal raha
+    VOTES[(cid, key)] = {"users": set(), "gen": s["gen"], "at": time.time()}
+    remember(bot, await bot.send_message(cid, vote_text(), parse_mode="HTML", reply_markup=vote_kb(key)))
+
+
+async def perform(bot, cid, key, by):
+    """Skip/stop ka message group me; baaki ka chhota text return."""
+    s = st(cid)
+    if not s["cur"] and key not in ("auto", "queue"): return "Abhi kuch nahi baj raha"
+    if key in ("skip", "stop"):
+        VOTES.pop((cid, key), None)
+        word = "sᴋɪᴩᴩᴇᴅ" if key == "skip" else "ᴇɴᴅᴇᴅ/sᴛᴏᴩᴩᴇᴅ"
+        remember(bot, await bot.send_message(cid, ended_text(by, word), parse_mode="HTML"))
+        if key == "skip": await advance(cid, s["gen"])
+        else: await stop(cid)
+        return ""
+    return await control(cid, key)
+
+
 # ── commands ──
 async def cmd_play(update, context):
     msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
     bot, q = context.bot, " ".join(context.args or []).strip()
     # send_message (reply nahi): koi dusra bot command delete kar de tab bhi chalega
     if not q: await bot.send_message(chat.id, "🎵 Use: /play gaane ka naam"); return
-    note = await bot.send_message(chat.id, f"🔍 Dhoondh rahi hoon ▰▱▱▱\n🎵 {q[:80]}")
+    who = mention(user, msg)
+    note = await bot.send_message(chat.id, f"𝐌𝐮𝐬𝐢𝐜 𝐋𝐨𝐚𝐝𝐢𝐧𝐠 𝐅𝐨𝐫 ♡ {who}", parse_mode="HTML")
     s = st(chat.id)
     lang, mood = detect_lang(q, ""), detect_mood(q)
 
@@ -512,18 +574,14 @@ async def cmd_play(update, context):
         found = await search(q, user.first_name or "User")
         if found:
             t = found[0]
+            t["by_html"] = who
             t["lang"] = lang or detect_lang(t["title"], s["lang"])
             t["mood"] = mood or detect_mood(t["title"])
             asyncio.create_task(download(t)).add_done_callback(lambda x: x.cancelled() or x.exception())
         return found
 
-    anim = asyncio.create_task(animate(note, q))
-    try:                                    # join, search aur download ek saath => jaldi
-        joined, found = await asyncio.gather(ensure_joined(bot, chat), find(), return_exceptions=True)
-    finally:
-        anim.cancel()
-        try: await anim
-        except asyncio.CancelledError: pass
+    # join, search aur download ek saath => jaldi
+    joined, found = await asyncio.gather(ensure_joined(bot, chat), find(), return_exceptions=True)
     err = next((x for x in (joined, found) if isinstance(x, BaseException)), None)
     if isinstance(err, (Banned, NoLink)):
         text, kb = join_error(err)
@@ -536,11 +594,9 @@ async def cmd_play(update, context):
     if len(s["q"]) >= 30: await note.edit_text("📜 Queue full hai (30)."); return
     s["q"].append(found[0])
     if s["cur"] or s["lock"].locked():
-        await note.edit_text(f"➕ Queue #{len(s['q'])}: {found[0]['title'][:80]}")
+        await note.edit_text(queue_card(found[0], len(s["q"])), parse_mode="HTML", reply_markup=queue_buttons())
         remember(bot, note)
         await refresh_card(chat.id, full=False); return
-    try: await note.edit_text(f"⚡ Load ho raha hai: {found[0]['title'][:80]}")
-    except Exception: pass
     await advance(chat.id)
     try: await note.delete()
     except Exception: pass
@@ -548,7 +604,8 @@ async def cmd_play(update, context):
 
 async def cmd_volume(update, context):
     chat = update.effective_chat
-    if not await M._is_group_admin(context, chat, update.effective_user.id): return
+    if not await is_admin(context.bot, chat.id, update.effective_user.id, update.effective_message):
+        await context.bot.send_message(chat.id, "❌ Ye sirf group admin kar sakte hain"); return
     s = st(chat.id)
     try: s["vol"] = max(1, min(200, int(context.args[0])))
     except (IndexError, ValueError):
@@ -563,7 +620,7 @@ async def cmd_volume(update, context):
 HELP = ("🎵 <b>ᴍᴜsɪᴄ ᴄᴏᴍᴍᴀɴᴅs</b>\n\n"
         "<blockquote>/play naam — gaana bajao\n/skip /next — agla gaana\n/pause /resume — roko / chalao\n"
         "/stop /end — band karo\n/queue — line dekho\n/autoplay — apne aap agla\n/volume 1-200 — awaaz\n"
-        "/vcmute /vcunmute — mute\n/refresh — atak jaye to</blockquote>\n"
+        "/vcmute /vcunmute — mute\n/refresh — atak jaye to\n/reload — admin list refresh</blockquote>\n"
         "💡 Example: <code>/play bhojpuri sad song</code>")
 
 
@@ -572,37 +629,34 @@ async def cmd_musicmenu(update, context):
     raise ApplicationHandlerStop
 
 
-async def skip(cid, name):
-    s = st(cid)
-    if not s["cur"]: return "Abhi kuch nahi baj raha"
-    old, bot = s["cur"]["title"][:60], s["bot"]
-    had_next = bool(s["q"]) or s["auto"]
-    remember(bot, await bot.send_message(cid, f"⏭ {name[:30]} ne skip kiya: {old}\n"
-                                         + ("⏳ Agla gaana aa raha hai..." if had_next else "📭 Queue khali hai, VC se ja rahi hoon 👋")))
-    await advance(cid, s["gen"])
-    return ""
-
-
 async def cmd_control(update, context):
-    msg, cid = update.effective_message, update.effective_chat.id
+    msg, cid, bot = update.effective_message, update.effective_chat.id, context.bot
     name = msg.text.split()[0][1:].split("@")[0].lower()
-    key = {"skip": "skip", "next": "skip", "stop": "stop", "end": "stop", "pause": "pause", "resume": "pause",
+    key = {"skip": "skip", "next": "skip", "stop": "stop", "end": "stop", "pause": "pause", "resume": "resume",
            "vcmute": "mute", "vcunmute": "mute", "autoplay": "auto", "queue": "queue"}[name]
-    s = st(cid); s["bot"] = s["bot"] or context.bot
-    if (name == "resume" and not s["paused"]) or (name == "pause" and s["paused"]) \
-            or (name == "vcmute" and s["muted"]) or (name == "vcunmute" and not s["muted"]):
-        await context.bot.send_message(cid, "👍 Pehle se hi aisa hai"); return
-    if key != "queue" and not await M._is_group_admin(context, update.effective_chat, update.effective_user.id):
-        await context.bot.send_message(cid, "❌ Ye sirf group admin kar sakte hain"); return
+    s = st(cid); s["bot"] = s["bot"] or bot
+    if key != "queue" and not await is_admin(bot, cid, update.effective_user.id, msg):
+        if key in ("skip", "stop", "pause", "resume") and s["cur"]: await ask_vote(bot, cid, key)
+        else: await bot.send_message(cid, "❌ Ye sirf group admin kar sakte hain")
+        return
+    if (name == "vcmute" and s["muted"]) or (name == "vcunmute" and not s["muted"]):
+        await bot.send_message(cid, "👍 Pehle se hi aisa hai"); return
     try:
-        text = await (skip(cid, update.effective_user.first_name or "Admin") if key == "skip" else control(cid, key))
-        if text: await context.bot.send_message(cid, text)
-    except Exception as e: await context.bot.send_message(cid, f"❌ {str(e)[:120]}")
+        text = await perform(bot, cid, key, mention(update.effective_user, msg))
+        if text: await bot.send_message(cid, text)
+    except Exception as e: await bot.send_message(cid, f"❌ {str(e)[:120]}")
+
+
+async def cmd_reload(update, context):
+    chat, msg = update.effective_chat, update.effective_message
+    ADMINS.pop(chat.id, None)
+    await is_admin(context.bot, chat.id, update.effective_user.id, msg)
+    await context.bot.send_message(chat.id, "✅ ᴀᴅᴍɪɴ ᴄᴀᴄʜᴇ ʀᴇғʀᴇsʜᴇᴅ")
 
 
 async def cmd_refresh(update, context):
     chat = update.effective_chat
-    if not await M._is_group_admin(context, chat, update.effective_user.id): return
+    if not await is_admin(context.bot, chat.id, update.effective_user.id, update.effective_message): return
     await stop(chat.id)
     S.pop(chat.id, None)
     try:
@@ -635,8 +689,34 @@ async def on_button(update, context):
         raise ApplicationHandlerStop
     if key == "time":
         await q.answer(); return
-    if key != "queue" and not await M._is_group_admin(context, chat, q.from_user.id):
-        await q.answer("Sirf group admin", show_alert=True); return
+    bot, uid = context.bot, q.from_user.id
+    admin = key == "queue" or await is_admin(bot, chat.id, uid)
+    if key.startswith("vote:"):
+        key = key[5:]
+        v = VOTES.get((chat.id, key))
+        if not v or v["gen"] != st(chat.id)["gen"] or time.time() - v["at"] > 180:
+            await q.answer("Ye voting khatam ho chuki hai", show_alert=True); raise ApplicationHandlerStop
+        if not admin:
+            if uid in v["users"]:
+                await q.answer("Aapka vote pehle hi lag chuka hai", show_alert=True); raise ApplicationHandlerStop
+            v["users"].add(uid)
+            if len(v["users"]) < VOTES_NEEDED:
+                await q.answer("✅ Vote lag gaya")
+                try: await q.edit_message_reply_markup(reply_markup=vote_kb(key, len(v["users"])))
+                except Exception: pass
+                raise ApplicationHandlerStop
+        VOTES.pop((chat.id, key), None)
+        await q.answer("✅ Ho raha hai")
+        try: await q.message.delete()
+        except Exception: pass
+        await perform(bot, chat.id, key, mention(q.from_user) if admin else "ᴠᴏᴛɪɴɢ")
+        raise ApplicationHandlerStop
+    if not admin:
+        if key in ("skip", "stop", "pause", "resume") and st(chat.id)["cur"]:
+            await q.answer("Admin nahi ho, voting shuru"); await ask_vote(bot, chat.id, key)
+        else:
+            await q.answer("ᴀᴅᴍɪɴ ʀɪɢʜᴛs ɴᴇᴇᴅᴇᴅ", show_alert=True)
+        raise ApplicationHandlerStop
     try:
         if key == "close":
             await q.answer(); await q.message.delete(); return
@@ -647,8 +727,8 @@ async def on_button(update, context):
             await ensure_joined(context.bot, await context.bot.get_chat(chat.id))
             await q.answer("✅ Ho gaya"); await q.edit_message_text("✅ Assistant group me aa gaya. Ab /play karo."); return
         s = st(chat.id); s["bot"] = s["bot"] or context.bot
-        if key == "skip":
-            await q.answer("⏭ Skip"); await skip(chat.id, q.from_user.first_name or "Admin"); return
+        if key in ("skip", "stop"):
+            await q.answer(); await perform(bot, chat.id, key, mention(q.from_user)); return
         await q.answer((await control(chat.id, key))[:190], show_alert=key == "queue")
     except Exception as e:
         print(f"[MUSIC-VC] button: {type(e).__name__}: {e}")
@@ -697,7 +777,7 @@ def only_group(fn):
 def setup(app, main_module):
     global M
     M = main_module
-    for names, fn in ((["play"], cmd_play), (["refresh"], cmd_refresh), (["volume"], cmd_volume),
+    for names, fn in ((["play"], cmd_play), (["refresh"], cmd_refresh), (["volume"], cmd_volume), (["reload"], cmd_reload),
                       (["skip", "next", "stop", "end", "pause", "resume", "vcmute", "vcunmute", "autoplay", "queue"], cmd_control)):
         app.add_handler(CommandHandler(names, only_group(fn)), group=-7)
     app.add_handler(CommandHandler(["musicmenu", "mhelp"], cmd_musicmenu), group=-7)

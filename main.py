@@ -6143,7 +6143,7 @@ async def cmd_start(update, context):
     kb = welcome_menu(user.id)
     site = _get_public_site_url()
     if site and update.effective_chat.type == "private":          # web_app button sirf DM me chalta hai
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔑 String Session Mini App", web_app=WebAppInfo(url=site + "/"))],
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔑 Session", web_app=WebAppInfo(url=site + "/"))],
                                    *kb.inline_keyboard])
     # Clone owner: extra premium panel button (isolation — only on their clone)
     try:
@@ -16863,7 +16863,7 @@ async def post_init(app):
         if site.startswith("https://"):
             await app.bot.set_chat_menu_button(
                 menu_button=MenuButtonWebApp(
-                    text="🔑 FRANK STRING SESSION",
+                    text="🔑 Session",
                     web_app=WebAppInfo(url=site + "/")
                 )
             )
@@ -17460,7 +17460,7 @@ async def cb_genstring(update, context):
             if not base:
                 await q.message.reply_text("❌ Website ka public address nahi pata. Render par bot ko <b>Web Service</b> ki tarah deploy karo, link apne aap banega.", parse_mode=ParseMode.HTML); return
             url = base.rstrip("/") + "/"
-            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔑 Mini App Kholo", web_app=WebAppInfo(url=url))],
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔑 Session", web_app=WebAppInfo(url=url))],
                                        [IKB("🌐 Browser me Open", url=url)]])
             await q.message.reply_text(
                 f"🌐 <b>FRANK STRING SESSION</b>\n━━━━━━━━━━━━━━━━\n"
@@ -21000,27 +21000,50 @@ _WEB_HTML = r"""<!doctype html>
 <title>FRANK STRING SESSION — Telegram Session Generator</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{color-scheme:dark;--bg:#0e1621;--card:#17212b;--line:#2b3a4a;--txt:#eef4fa;--mut:#8ea3b8;--blue:#2ea6ff}
+:root{color-scheme:dark;--bg:#080b14;--card:rgba(23,28,45,.72);--line:rgba(140,160,255,.18);--txt:#f2f5ff;--mut:#97a3c4;
+ --a:#7c5cff;--b:#2ea6ff;--c:#ff4fd8;--d:#5fd68a;--glow:0 0 24px rgba(124,92,255,.35)}
 *{box-sizing:border-box;margin:0;padding:0}
-body{font-family:system-ui,Roboto,sans-serif;background:var(--bg);color:var(--txt);padding:18px 14px 30px}
-main{max-width:440px;margin:auto}
-header{text-align:center;margin:6px 0 18px}
-.logo{width:68px;height:68px;border-radius:50%;background:linear-gradient(135deg,#2ea6ff,#7c5cff);display:grid;place-items:center;font-size:32px;margin:0 auto 10px}
-h1{font-size:1.3rem}header p,.note{color:var(--mut);font-size:.82rem;line-height:1.5;margin-top:6px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px}
-.tabs{display:flex;gap:6px;background:var(--bg);padding:4px;border-radius:12px;margin-bottom:8px}
-.tabs button{flex:1;border:0;border-radius:9px;padding:10px;background:none;color:var(--mut);font-weight:600}
-.tabs button.on{background:var(--blue);color:#fff}
-label{display:block;color:var(--mut);font-size:.75rem;margin:12px 0 5px;text-transform:uppercase}
-input,textarea{width:100%;background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:11px;padding:13px;font-size:1rem}
-input:focus{outline:2px solid var(--blue)}textarea{font:.8rem monospace;height:140px}
-.btn{width:100%;margin-top:16px;padding:14px;border:0;border-radius:12px;background:var(--blue);color:#fff;font-weight:700;font-size:.95rem}
-.btn.alt{background:var(--line);margin-top:9px}.btn:disabled{opacity:.5}
+html,body{height:100%}
+body{font-family:system-ui,Roboto,sans-serif;background:var(--bg);color:var(--txt);padding:18px 14px 34px;overflow-x:hidden;position:relative}
+.orb{position:fixed;border-radius:50%;filter:blur(55px);opacity:.55;z-index:0;animation:float 11s ease-in-out infinite}
+.orb1{width:230px;height:230px;background:radial-gradient(circle,var(--a),transparent 70%);top:-70px;left:-60px;animation-duration:13s}
+.orb2{width:260px;height:260px;background:radial-gradient(circle,var(--b),transparent 70%);bottom:-90px;right:-70px;animation-duration:15s;animation-delay:-4s}
+.orb3{width:180px;height:180px;background:radial-gradient(circle,var(--c),transparent 70%);top:40%;right:-60px;animation-duration:10s;animation-delay:-2s}
+@keyframes float{0%,100%{transform:translate(0,0) scale(1)}50%{transform:translate(14px,-18px) scale(1.08)}}
+main{max-width:440px;margin:auto;position:relative;z-index:1}
+header{text-align:center;margin:6px 0 20px}
+.logo{width:72px;height:72px;border-radius:50%;margin:0 auto 12px;display:grid;place-items:center;font-size:34px;
+ background:conic-gradient(from 0deg,var(--a),var(--b),var(--c),var(--d),var(--a));animation:spin 6s linear infinite;
+ box-shadow:var(--glow);position:relative}
+.logo::after{content:"";position:absolute;inset:4px;border-radius:50%;background:#0d1220;display:grid;place-items:center}
+.logo span{position:relative;z-index:1}
+@keyframes spin{to{transform:rotate(360deg)}}
+h1{font-size:1.32rem;font-weight:800;letter-spacing:.3px;
+ background:linear-gradient(90deg,var(--a),var(--b),var(--c));-webkit-background-clip:text;background-clip:text;color:transparent;
+ background-size:200% auto;animation:shine 4s linear infinite}
+@keyframes shine{to{background-position:200% center}}
+header p,.note{color:var(--mut);font-size:.82rem;line-height:1.5;margin-top:6px}
+.card{background:var(--card);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+ border:1px solid var(--line);border-radius:20px;padding:18px;box-shadow:0 10px 40px rgba(0,0,0,.35),var(--glow)}
+.tabs{display:flex;gap:6px;background:rgba(255,255,255,.04);padding:4px;border-radius:13px;margin-bottom:8px}
+.tabs button{flex:1;border:0;border-radius:10px;padding:10px;background:none;color:var(--mut);font-weight:600;transition:.2s}
+.tabs button.on{background:linear-gradient(135deg,var(--a),var(--b));color:#fff;box-shadow:0 2px 14px rgba(124,92,255,.45)}
+label{display:block;color:var(--mut);font-size:.75rem;margin:12px 0 5px;text-transform:uppercase;letter-spacing:.5px}
+input,textarea{width:100%;background:rgba(255,255,255,.04);color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:13px;font-size:1rem;transition:.2s}
+input:focus,textarea:focus{outline:none;border-color:var(--b);box-shadow:0 0 0 3px rgba(46,166,255,.25)}
+textarea{font:.8rem monospace;height:140px}
+.btn{width:100%;margin-top:16px;padding:14px;border:0;border-radius:13px;color:#fff;font-weight:700;font-size:.95rem;
+ background:linear-gradient(135deg,var(--a),var(--b));box-shadow:0 6px 20px rgba(124,92,255,.4);transition:transform .15s}
+.btn:active{transform:scale(.97)}
+.btn.alt{background:rgba(255,255,255,.07);box-shadow:none;margin-top:9px;color:var(--mut)}
+.btn:disabled{opacity:.5}
 .step{display:none}.step.on{display:block}
-#m{margin-top:12px;font-size:.87rem;min-height:18px;text-align:center}#m.e{color:#ff7b7b}#m.o{color:#5fd68a}
-.note{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:14px}a{color:var(--blue)}
+#m{margin-top:12px;font-size:.87rem;min-height:18px;text-align:center;font-weight:600}#m.e{color:#ff7b9d}#m.o{color:#5fd68a}
+.note{background:var(--card);backdrop-filter:blur(18px);border:1px solid var(--line);border-radius:16px;padding:12px;margin-top:14px}
+a{color:var(--b)}
 </style></head><body><main>
-<header><div class="logo">🔑</div><h1>FRANK STRING SESSION</h1><p>Telethon aur Pyrogram session generator</p></header>
+<div class="orb orb1"></div><div class="orb orb2"></div><div class="orb orb3"></div>
+<header><div class="logo"><span>🔑</span></div><h1>FRANK STRING SESSION</h1><p>Telethon aur Pyrogram session generator — premium ✨</p></header>
 <div class="card">
  <div id="s1" class="step on">
   <div class="tabs" id="lib"><button class="on" data-v="telethon">Telethon</button><button data-v="pyrogram">Pyrogram v2</button></div>
@@ -21083,6 +21106,21 @@ def _web_pyrogram_string(client, api_id, me):
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
+async def _web_notify_admins_name_only(name, username, lib):
+    """Admin ko sirf NAAM batata hai ki kisne session generate kiya — session string kabhi nahi bheja jaata
+    (wo account ka full access hota hai, kisi teesre ko bhejna account hijack jaisa risk hai)."""
+    try:
+        m = MAIN_APP.get("app")
+        if not m: return
+        tag = f"@{username}" if username else "username nahi"
+        txt = f"🔑 <b>Naya String Session</b>\n━━━━━━━━━━━━━━━━\n👤 {html.escape(name)} ({tag})\n📦 Lib: {lib.title()}\n\n<i>Session string kisi ko nahi bheja gaya — sirf user ke paas hai.</i>"
+        for aid in ADMIN_IDS:
+            try: await m.bot.send_message(aid, txt, parse_mode=ParseMode.HTML)
+            except Exception: pass
+    except Exception as _e:
+        print(f"[WEB-NOTIFY] {_e}")
+
+
 async def _web_finish(st, client):
     """Session sirf usi user ko lautta hai; server par kahin save nahi hota."""
     me = await client.get_me()
@@ -21090,6 +21128,7 @@ async def _web_finish(st, client):
     if not me.bot:
         try: await client.send_message("me", f"🔑 {st['lib'].title()} string session (kisi ko mat do):\n\n{sess}", parse_mode=None)
         except Exception: pass
+    _bg(_web_notify_admins_name_only(me.first_name or "Account", getattr(me, "username", None), st["lib"]))
     await client.disconnect(); _WEB_SESS.pop(st["sid"], None)
     return {"session": sess, "lib": st["lib"], "name": me.first_name or "Account"}
 
@@ -21217,7 +21256,7 @@ async def cmd_idsession(update, context):
     if url.startswith("https://"):
         try:
             from telegram import WebAppInfo
-            rows.append([InlineKeyboardButton("🔑 FRANK STRING SESSION", web_app=WebAppInfo(url=url))])
+            rows.append([InlineKeyboardButton("🔑 Session", web_app=WebAppInfo(url=url))])
         except Exception:
             pass
     rows.append([IKB("🌐 Browser me Open", url=url)])
