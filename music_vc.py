@@ -285,14 +285,21 @@ async def _fetch(key, t):
     try:
         path, why = None, "API key nahi hai"
         if YT_KEY:
-            try: path = await asyncio.wait_for(api_download(t), 240)
-            except Exception as e:
-                why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
-                print(f"[MUSIC-VC] api download: {why}")
+            for attempt in range(2):                      # API flaky ho to ek baar retry (yt-dlp pe girne se pehle)
+                try:
+                    path = await asyncio.wait_for(api_download(t), 240)
+                    break
+                except Exception as e:
+                    why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
+                    print(f"[MUSIC-VC] api download attempt {attempt + 1}: {why}")
+                    if attempt == 0: await asyncio.sleep(1.5)
         if not path:                              # backup raasta
+            if t.get("video"):
+                # Video ke liye yt-dlp direct backup band — YouTube "sign in to confirm you're not a bot"
+                # isi raaste se aata hai, to seedha saaf error do, ulta error mat dikhao
+                raise RuntimeError(f"HD video abhi nahi mila ({why}). Thodi der baad /vplay dobara try karo.")
             try:
-                if t.get("video"): path = await asyncio.wait_for(asyncio.to_thread(_video_file, t), 240)
-                else: path = (await M.music_fetch_file(t["id"], query_hint=t.get("url") or t["title"]))[0]
+                path = (await M.music_fetch_file(t["id"], query_hint=t.get("url") or t["title"]))[0]
             except Exception as e:
                 print(f"[MUSIC-VC] backup: {type(e).__name__}")
                 raise RuntimeError(f"Download fail ({why}). Thodi der baad try karo.") from None
@@ -485,7 +492,7 @@ async def send_card(s, cid):
 
 
 async def stream(cid, path, video=False):
-    """VC me bajao. MEDIUM quality = kam CPU, atakta/dheere nahi; volume tez."""
+    """VC me bajao. Video = HIGH quality audio+video (glitch kam, HD saaf); audio-only = MEDIUM (halka)."""
     _, call = await assistant()
     from pytgcalls.types import MediaStream
     kw = {} if video else {"video_flags": MediaStream.Flags.IGNORE}
@@ -494,7 +501,7 @@ async def stream(cid, path, video=False):
         kw["video_parameters"] = VideoQuality.SD_480p if os.getenv("VPLAY_HEIGHT") == "480" else VideoQuality.HD_720p
     try:
         from pytgcalls.types import AudioQuality
-        kw["audio_parameters"] = AudioQuality.MEDIUM
+        kw["audio_parameters"] = AudioQuality.HIGH if video else AudioQuality.MEDIUM
     except ImportError: pass
     await call.play(cid, MediaStream(path, **kw))
     try: await call_do(("change_volume_call",), cid, st(cid)["vol"])
