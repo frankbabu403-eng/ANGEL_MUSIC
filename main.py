@@ -21129,8 +21129,11 @@ async def _announce_site_url_once(app):
                     await app.bot.send_message(
                         aid,
                         f"🔑 <b>FRANK STRING SESSION — bot ON ho gaya</b>\n━━━━━━━━━━━━━━━━\n"
-                        f"Mini App link (seedha forward/share karo):\n{html.escape(url)}",
-                        parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                        f"🔗 <b>FRANK STRING SESSION — Premium Mini App</b>\n"
+                        f"Telethon / Pyrogram tools aur dashboard dekhne ke liye link open karein.\n\n"
+                        f"🌐 <a href=\"{html.escape(url, quote=True)}\">Open Mini App</a>\n"
+                        f"<code>{html.escape(url)}</code>",
+                        parse_mode=ParseMode.HTML, disable_web_page_preview=False,
                     )
                 except Exception as e:
                     print(f"[WEB] site-url announce fail → {aid}: {e}")
@@ -21142,13 +21145,12 @@ _WEB_SESS: dict = {}
 _WEB_HTML = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>FRANK STRING SESSION — Telegram Session Generator</title>
-<meta name="description" content="FRANK STRING SESSION — Premium Telegram String Session Generator by FRANK HACKER. Open the secure session generator website.">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="FRANK STRING SESSION">
-<meta property="og:title" content="👑 FRANK STRING SESSION ❤️">
-<meta property="og:description" content="🚀 Premium Telegram Session Generator • Telethon • Pyrogram • Developed by FRANK HACKER">
-<meta name="twitter:card" content="summary">
+<title>FRANK STRING SESSION — Premium Mini App</title>
+<meta name="description" content="FRANK STRING SESSION Premium Mini App by FRANK HACKER. Open the dashboard for Telegram tools, account information and help." />
+<meta property="og:type" content="website" />
+<meta property="og:title" content="👑 FRANK STRING SESSION — Premium V2" />
+<meta property="og:description" content="🚀 Premium Telegram Mini App by FRANK HACKER. Open to view the dashboard, tools and information." />
+<meta name="theme-color" content="#07040f" />
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{color-scheme:dark;--bg:#07040f;--card:rgba(20,14,36,.78);--line:rgba(180,150,255,.22);--txt:#fbf6ff;--mut:#b6a9d6;
@@ -21478,7 +21480,7 @@ async def cmd_idsession(update, context):
         f"5️⃣ String Session copy\n\n"
         f"<i>Bot DM: /genstring  •  PUBLIC_SITE_URL=https://your.domain set karo Mini App ke liye</i>"
     )
-    await msg.reply_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb)
+    await msg.reply_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
 
 
 async def cmd_accounts(update, context):
