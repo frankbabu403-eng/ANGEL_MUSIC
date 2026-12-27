@@ -30,6 +30,70 @@ VOTES_NEEDED = max(1, int(os.getenv("MUSIC_VOTES", "5") or 5))
 IST = 19800
 
 
+# ── riteshyt API (YouTube ka "Sign in to confirm you're not a bot" block isse bypass hota hai) ──
+YT_API = os.getenv("RITESH_API", "https://api.riteshyt.in").strip().rstrip("/")
+YT_KEY = os.getenv("RITESH_API_KEY", "riteshpermanent_973c358b10543f3501e47e26").strip()
+
+
+def _secs(v):
+    """213 / "3:33" / "1:02:03" -> seconds."""
+    try:
+        n = 0
+        for part in str(v).split(":"): n = n * 60 + int(part)
+        return n
+    except ValueError: return 0
+
+
+async def api_search(q, limit=10):
+    if not YT_KEY: return []
+    try:
+        async with httpx.AsyncClient(timeout=4, follow_redirects=True) as h:
+            r = await h.get(f"{YT_API}/search", params={"q": q, "limit": limit, "api_key": YT_KEY})
+        r.raise_for_status()
+        out = []
+        for x in r.json().get("result") or []:
+            if not x.get("id"): continue
+            ch, th = x.get("channel"), x.get("thumbnails") or []
+            out.append({"id": x["id"], "title": x.get("title"), "duration": _secs(x.get("duration")),
+                        "url": x.get("link") or f"https://youtu.be/{x['id']}",
+                        "channel": ch.get("name") if isinstance(ch, dict) else ch,
+                        "thumb": th[0].get("url") if th else None})
+        return out
+    except Exception as e:                       # URL me key hoti hai, isliye sirf error ka naam
+        print(f"[MUSIC-VC] api search: {type(e).__name__}")
+        return []
+
+
+async def api_download(t):
+    """API se audio/video file temp me. Fail ho to exception."""
+    import tempfile
+    video = bool(t.get("video"))
+    vid = t["id"] if re.fullmatch(r"[A-Za-z0-9_-]{11}", t["id"]) else ""
+    params = {"query": vid or t["url"] or t["title"], "dl_type": "video" if video else "audio", "api_key": YT_KEY}
+    if video: params["quality"] = int(os.getenv("VPLAY_HEIGHT", "720"))
+    fd, path = tempfile.mkstemp(prefix="yt_", suffix=".mp4" if video else ".mp3")
+    os.close(fd)
+    ok, size = False, 0
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20, read=120), follow_redirects=True) as h:
+            async with h.stream("GET", f"{YT_API}/download", params=params) as r:
+                if r.status_code != 200: raise RuntimeError(f"API HTTP {r.status_code}")
+                kind = r.headers.get("content-type", "")
+                if "json" in kind or "text/" in kind: raise RuntimeError("API ne file nahi di")
+                with open(path, "wb") as f:
+                    async for chunk in r.aiter_bytes(262144):
+                        size += len(chunk)
+                        if size > 300 * 1024 * 1024: raise RuntimeError("Video 300MB se badi hai")
+                        f.write(chunk)
+        if size < 10240: raise RuntimeError("API se khali file mili")
+        ok = True
+        return path
+    except httpx.HTTPError as e:
+        raise RuntimeError(f"API {type(e).__name__}") from None
+    finally:
+        if not ok and os.path.exists(path): os.remove(path)
+
+
 class Banned(Exception): pass
 class NoLink(Exception): pass
 
@@ -177,6 +241,11 @@ async def search(q, by):
     key = q.lower().strip()
     hit = FOUND.get(key)
     if hit and time.time() - hit[0] < 1800: return [track(x, by) for x in hit[1]]
+    res = await api_search(q)
+    if res:
+        if len(FOUND) > 200: FOUND.clear()
+        FOUND[key] = (time.time(), res)
+        return [track(x, by) for x in res]
     try: data = await asyncio.wait_for(M.fetch_music_search(q, 10), 3.5)
     except asyncio.TimeoutError: data = {}
     if not isinstance(data, dict): data = {}
@@ -214,8 +283,19 @@ def _video_file(t):
 
 async def _fetch(key, t):
     try:
-        if t.get("video"): path = await asyncio.wait_for(asyncio.to_thread(_video_file, t), 240)
-        else: path = (await M.music_fetch_file(t["id"], query_hint=t.get("url") or t["title"]))[0]
+        path, why = None, "API key nahi hai"
+        if YT_KEY:
+            try: path = await asyncio.wait_for(api_download(t), 240)
+            except Exception as e:
+                why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
+                print(f"[MUSIC-VC] api download: {why}")
+        if not path:                              # backup raasta
+            try:
+                if t.get("video"): path = await asyncio.wait_for(asyncio.to_thread(_video_file, t), 240)
+                else: path = (await M.music_fetch_file(t["id"], query_hint=t.get("url") or t["title"]))[0]
+            except Exception as e:
+                print(f"[MUSIC-VC] backup: {type(e).__name__}")
+                raise RuntimeError(f"Download fail ({why}). Thodi der baad try karo.") from None
         CACHE[key] = path
         for k in list(CACHE)[:-15]:                       # sirf 15 gaane disk par
             if not in_use(CACHE[k]):
