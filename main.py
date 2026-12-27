@@ -16430,38 +16430,10 @@ def _ub_purge_session(sess=None, key=None):
     return gone
 
 
-_UB_DUP_GRACE: dict = {}   # key -> timestamp of last "grace" AuthKeyDuplicatedError (ek retry dene ke liye, turant permanent logout nahi)
-
-
 async def _ub_force_logout(key, err_name="", client=None, is_main=False):
     """Sirf US account ko logout — poora bot / port band NAHI hota.
     DB se session hatao, client disconnect, owner ko clear reason bhejo."""
     key = str(key or "main")
-    en = str(err_name or "")
-    # AuthKeyDuplicatedError kabhi-kabhi sirf EK PAL ke liye aata hai — jaise Render jaisi hosting pe
-    # deploy/restart ke dauraan purana aur naya process ek saath, thodi der ke liye, usi session se
-    # connect ho jaate hain. Pehli baar turant permanent (7-30 din) logout karne ke bajaye, ek halka
-    # grace do — disconnect karke thodi der (30 sec) baad watchdog khud retry karega. Agar error
-    # dubara aaya (genuinely do jagah chal raha session), tabhi neeche wala asli permanent logout hoga.
-    if en == "AuthKeyDuplicatedError":
-        now = time.time()
-        if now - _UB_DUP_GRACE.get(key, 0) > 600:
-            _UB_DUP_GRACE[key] = now
-            try:
-                if client is not None: await client.disconnect()
-            except Exception:
-                pass
-            if is_main or key == "main":
-                if _UB.get("client") is client or client is None:
-                    _UB["client"] = None
-            else:
-                old = _UB_EXTRA.get(key)
-                if old and (client is None or old.get("client") is client):
-                    _UB_EXTRA.pop(key, None)
-            _WD_RETRY["dead:" + key] = now + 30
-            print(f"[USERBOT] ⚠️ {key}: AuthKeyDuplicatedError — ho sakta hai deploy ke dauraan do process overlap hue ho. "
-                  f"30 sec baad khud retry karunga, permanent logout abhi nahi kiya.", flush=True)
-            return
     reason = _ub_err_reason(err_name)
     print(
         f"[USERBOT] ⛔ AUTO-LOGOUT account={key} err={err_name or '?'}\n"
@@ -21171,13 +21143,12 @@ _WEB_HTML = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>FRANK STRING SESSION — Telegram Session Generator</title>
-<meta name="description" content="FRANK STRING SESSION — Telegram ke liye Telethon/Pyrogram string session generator.">
+<meta name="description" content="FRANK STRING SESSION — Premium Telegram String Session Generator by FRANK HACKER. Open the secure session generator website.">
 <meta property="og:type" content="website">
-<meta property="og:title" content="FRANK STRING SESSION">
-<meta property="og:description" content="Telegram Telethon/Pyrogram string session generator — phone number + OTP se seedha session banao.">
+<meta property="og:site_name" content="FRANK STRING SESSION">
+<meta property="og:title" content="👑 FRANK STRING SESSION ❤️">
+<meta property="og:description" content="🚀 Premium Telegram Session Generator • Telethon • Pyrogram • Developed by FRANK HACKER">
 <meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="FRANK STRING SESSION">
-<meta name="twitter:description" content="Telegram string session generator">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{color-scheme:dark;--bg:#07040f;--card:rgba(20,14,36,.78);--line:rgba(180,150,255,.22);--txt:#fbf6ff;--mut:#b6a9d6;
@@ -21507,7 +21478,7 @@ async def cmd_idsession(update, context):
         f"5️⃣ String Session copy\n\n"
         f"<i>Bot DM: /genstring  •  PUBLIC_SITE_URL=https://your.domain set karo Mini App ke liye</i>"
     )
-    await msg.reply_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+    await msg.reply_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
 async def cmd_accounts(update, context):
