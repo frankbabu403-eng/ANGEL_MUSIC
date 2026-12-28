@@ -422,14 +422,21 @@ async def refresh_card(cid, full=True):
 
 
 async def ticker(cid, gen):
+    """Frequent check — stuck / half-play se bachao; stream-end miss pe auto next."""
     s = st(cid)
     while s["gen"] == gen and s["cur"]:
-        await asyncio.sleep(15)
+        await asyncio.sleep(5)
         if s["gen"] != gen or s["paused"] or not s["cur"]: continue
         dur = s["cur"]["dur"]
-        if dur and position(s) > dur + 8:          # stream-end event miss ho jaye to
+        # dur known: thoda buffer ke baad next; dur unknown: 12 min hard cap
+        pos = position(s)
+        if dur and pos > dur + 3:
             asyncio.create_task(advance(cid, gen)); return
-        await refresh_card(cid, full=False)
+        if (not dur) and pos > 720:
+            asyncio.create_task(advance(cid, gen)); return
+        # har ~15s card refresh (har tick nahi — flood se bachao)
+        if int(pos) % 15 < 6:
+            await refresh_card(cid, full=False)
 
 
 # ── raat 12 baje (IST) safai ──
