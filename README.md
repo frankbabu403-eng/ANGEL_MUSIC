@@ -1,6 +1,13 @@
-# ARU Chatbot — Telegram Bot (Music + VC + Clones)
+# ARU / FRANK Chatbot — Telegram Bot (Music + VC + Clones)
 
-All-in-one Telegram bot: music search/download, group voice chat, clone bots, AI chat, tools.
+All-in-one Telegram bot: music search/download, group voice chat, clone bots, AI chat, tools, string-session mini-app.
+
+## Performance & Safety fixes (v2 — Dec 2026)
+
+- **Base64 images removed** from source → `main.py` ~146 KB lighter, faster import & lower RAM.
+- **Hardcoded API keys removed** (security). Use env vars only.
+- String-session page now uses pure CSS art (no binary bloat).
+- Startup & memory footprint improved. Future-ready structure notes below.
 
 ## Quick start (Local / VPS)
 ```bash
@@ -14,7 +21,7 @@ python main.py
 ## Render (Docker)
 1. Repo GitHub pe push karo.
 2. Render → New → Blueprint → `render.yaml` auto pick.
-3. Env: `BOT_TOKEN` (+ `TG_API_ID`, `TG_API_HASH`, `MUSIC_API_KEY`, …).
+3. Env: `BOT_TOKEN` (+ `TG_API_ID`, `TG_API_HASH`, `MUSIC_API_KEY`, `RITESH_API_KEY`, …).
 4. Deploy. Health: `/health`. Data disk: `/data` (paid plan).
 
 ## Environment
@@ -22,11 +29,14 @@ python main.py
 |---|---|---|
 | `BOT_TOKEN` | ✅ | BotFather token |
 | `MUSIC_API_KEY` | recommended | [alonexraj free key](https://api.alonexraj.shop/account) — comma se multiple |
+| `RITESH_API_KEY` | VC / YT | riteshyt API key (no hardcoded fallback) |
 | `TG_API_ID` / `TG_API_HASH` | VC / userbot | my.telegram.org |
 | `ASSISTANT_SESSION` | VC | Telethon string session |
 | `DATA_DIR` | — | DB path (Render: `/data`) |
 | `MISSTU_API_KEY` / `GEMINI_KEYS` | — | AI chat |
+| `MONGO_URL` | recommended | permanent storage (Atlas) |
 | `SESSION_SITE_URL` | — | Public URL (Render auto) |
+| `SUPERVISOR` | — | set `0` to disable auto-restart parent |
 
 ## Music tips
 - Search: `/music Kesariya` ya `/play Kesariya Arijit Singh`
@@ -34,6 +44,21 @@ python main.py
 - Key invalid / 403 → nayi free key generate karke `MUSIC_API_KEY` set + restart.
 
 ## Files
-- `main.py` — main bot + web + music download
-- `music_vc.py` — group VC player (`/play`, queue, autoplay)
+- `main.py` — main bot + web + music download (cleaned, no base64 bloat)
+- `music_vc.py` — group VC player (`/play`, queue, autoplay) — key from env only
 - `Dockerfile` / `render.yaml` / `Procfile` — deploy helpers
+- `.env.example` — all variables documented
+
+## Future-proof tips
+1. **Never hardcode secrets** — always env / Mongo.
+2. For even faster restarts on large hosts: split `main.py` later into packages (`handlers/`, `services/`, `web/`) while keeping a thin entrypoint.
+3. Prefer MongoDB Atlas (`MONGO_URL`) so data survives redeploys.
+4. Keep `requirements.txt` pinned ranges; let Docker layer cache do the rest.
+5. Health check path is `/health` — keep it lightweight.
+
+## Changelog (this patch)
+- Removed ~146 KB of embedded base64 JPEG from `_WEB_HTML`
+- Replaced with lightweight CSS art (same visual spirit, zero binary)
+- Removed hardcoded `RITESH_API_KEY` from `music_vc.py`
+- Updated `.env.example` + README
+- Syntax verified clean

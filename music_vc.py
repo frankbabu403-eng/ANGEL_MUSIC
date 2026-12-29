@@ -8,9 +8,9 @@ M = None                      # main module
 S = {}                        # chat_id -> state
 A = {"client": None, "call": None, "me": None, "hooked": None, "lock": None}
 GROUPS = ("group", "supergroup")
-LANGS = {"bhojpuri": ("bhojpuri", "bhojpuriya", "khesari", "pawan singh"), "haryanvi": ("haryanvi",),
+LANGS = {"bhojpuri": ("bhojpuri", "bhojpuriya", "khesari", "pawan singh", "lagelu", "bhatar", "shilpi raj", "neelkamal", "ritesh pandey"), "haryanvi": ("haryanvi",),
          "punjabi": ("punjabi", "sidhu", "diljit", "karan aujla"), "tamil": ("tamil",), "telugu": ("telugu",),
-         "bengali": ("bengali", "bangla"), "english": ("english",), "hindi": ("hindi", "bollywood", "arijit")}
+         "bengali": ("bengali", "bangla"), "english": ("english",), "hindi": ("hindi", "bollywood", "arijit", "jubin", "shreya ghoshal", "atif aslam", "neha kakkar", "kishore", "lata")}
 
 
 MOODS = {"sad": ("sad", "dard", "bewafa", "judai", "broken"), "old": ("old", "purana", "purane", "90s", "kishore", "rafi", "lata"),
@@ -31,8 +31,9 @@ IST = 19800
 
 
 # ── riteshyt API (YouTube ka "Sign in to confirm you're not a bot" block isse bypass hota hai) ──
+# Key MUST come from env (RITESH_API_KEY). Hardcoded keys removed for security + future-proofing.
 YT_API = os.getenv("RITESH_API", "https://api.riteshyt.in").strip().rstrip("/")
-YT_KEY = os.getenv("RITESH_API_KEY", "riteshpermanent_973c358b10543f3501e47e26").strip()
+YT_KEY = os.getenv("RITESH_API_KEY", "").strip()
 
 
 def _secs(v):
@@ -47,8 +48,13 @@ def _secs(v):
 async def api_search(q, limit=10):
     if not YT_KEY: return []
     try:
-        async with httpx.AsyncClient(timeout=4, follow_redirects=True) as h:
-            r = await h.get(f"{YT_API}/search", params={"q": q, "limit": limit, "api_key": YT_KEY})
+        async with httpx.AsyncClient(timeout=5, follow_redirects=True) as h:
+            for attempt in (1, 2):              # network jhatka => ek baar dobara
+                try:
+                    r = await h.get(f"{YT_API}/search", params={"q": q, "limit": limit, "api_key": YT_KEY})
+                    break
+                except httpx.TransportError:
+                    if attempt == 2: raise
         r.raise_for_status()
         out = []
         for x in r.json().get("result") or []:
@@ -114,8 +120,42 @@ def _save_autoplay(cid, on):
         pass
 
 
+def song_key(title):
+    """Same gaana alag upload-title se dobara na baje."""
+    x = re.sub(r"[\(\[\{].*?[\)\]\}]", " ", str(title).lower())
+    x = re.split(r"[|:]", x)[0]
+    x = re.sub(r"\b(official|video|audio|song|full|hd|4k|lyrical|lyrics|new|latest)\b|20\d\d", " ", x)
+    return re.sub(r"[\W_]+", "", x)[:40] or str(title).lower()[:40]
+
+
+def _saved(cid, key):
+    try: return list(M.DB.get("group_settings", {}).get(str(cid), {}).get(key, []))
+    except Exception: return []
+
+
+def _store(cid, key, value):
+    try:
+        M.DB.setdefault("group_settings", {}).setdefault(str(cid), {})[key] = value
+        M.save_db()
+    except Exception as e:
+        print(f"[MUSIC-VC] save: {type(e).__name__}")
+
+
+def learn_taste(cid, s, t):
+    """User ne khud jo gaana manga, uska mood/bhasha/singer yaad rakho."""
+    s["lang"], s["mood"] = t.get("lang") or s["lang"], t.get("mood", "")
+    artist = t.get("artist") or ""
+    if "annie" in artist.lower() or artist == "Music": artist = ""
+    s["taste"] = (s["taste"] + [{"lang": s["lang"], "artist": artist[:40]}])[-12:]
+    s["next"] = None
+    _store(cid, "music_taste", s["taste"])
+
+
 def st(cid):
-    return S.setdefault(cid, {"q": [], "cur": None, "auto": _saved_autoplay(cid), "lang": "hindi", "hist": [], "count": 0,
+    if cid in S: return S[cid]
+    taste = _saved(cid, "music_taste")
+    return S.setdefault(cid, {"q": [], "cur": None, "auto": _saved_autoplay(cid), "lang": (taste[-1]["lang"] if taste else "hindi"), "hist": _saved(cid, "music_hist"), "count": 0,
+                              "taste": taste, "loader": None,
                               "gen": 0, "lock": asyncio.Lock(), "msg": None, "bot": None, "paused": False,
                               "muted": False, "mood": "", "vol": VOLUME, "start": 0, "elapsed": 0, "tick": None, "next": None})
 
@@ -285,10 +325,12 @@ async def _fetch(key, t):
     try:
         path, why = None, "API key nahi hai"
         if YT_KEY:
-            try: path = await asyncio.wait_for(api_download(t), 240)
-            except Exception as e:
-                why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
-                print(f"[MUSIC-VC] api download: {why}")
+            for attempt in (1, 2):
+                try:
+                    path = await asyncio.wait_for(api_download(t), 240); break
+                except Exception as e:
+                    why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
+                    print(f"[MUSIC-VC] api download try {attempt}: {why}")
         if not path:                              # backup raasta
             try:
                 if t.get("video"): path = await asyncio.wait_for(asyncio.to_thread(_video_file, t), 240)
@@ -323,12 +365,26 @@ async def autoplay_pick(s):
     lang, mood = s["lang"], s["mood"]
     singers = OLD_SINGERS if mood == "old" and lang == "hindi" else SINGERS.get(lang, ("",))
     kind = mood or random.choice(("new", "hit", "superhit"))
-    queries = [f"{lang} {kind} song {n}".strip() for n in singers] + [f"{lang} {kind} song", f"{lang} {kind} gana"]
-    random.shuffle(queries)
-    for q in queries[:3]:
-        found = [t for t in await search(q, "Autoplay") if t["title"].lower() not in s["hist"] and t["dur"] < 900]
+    year = time.strftime("%Y")
+    # pehle wo singer jo is group ne khud sune hain
+    liked = list({x["artist"] for x in s["taste"] if x.get("artist") and x.get("lang") == lang})
+    random.shuffle(liked)
+    queries = [f"{a} {kind} song" for a in liked[:2]]
+    rest = [f"{lang} {kind} song {n}".strip() for n in singers] + [f"{lang} {kind} song {year}", f"{lang} {kind} gana"]
+    random.shuffle(rest)
+    heard = set(s["hist"])
+    for q in (queries + rest)[:6]:
+        try: res = await search(q, "Autoplay")
+        except Exception as e:
+            print(f"[MUSIC-VC] autoplay search: {type(e).__name__}"); continue
+        found = [t for t in res if not t["id"].startswith("annie:") and t["dur"] < 600
+                 and not (0 < t["dur"] < 90) and song_key(t["title"]) not in heard
+                 and not re.search(r"jukebox|nonstop|non stop|playlist|mashup", t["title"].lower())]
         if found:
             t = random.choice(found[:6]); t.update(lang=lang, mood=mood); return t
+    if getattr(M, "MUSIC_KEYS", None):          # search API band ho to bhi autoplay na ruke
+        q = random.choice(rest)
+        return track({"id": f"annie:{q}", "title": q, "channel": "AnnieMusic 🎵", "url": q}, "Autoplay") | {"lang": lang, "mood": mood}
     return None
 
 
@@ -422,21 +478,14 @@ async def refresh_card(cid, full=True):
 
 
 async def ticker(cid, gen):
-    """Frequent check — stuck / half-play se bachao; stream-end miss pe auto next."""
     s = st(cid)
     while s["gen"] == gen and s["cur"]:
-        await asyncio.sleep(5)
+        await asyncio.sleep(15)
         if s["gen"] != gen or s["paused"] or not s["cur"]: continue
         dur = s["cur"]["dur"]
-        # dur known: thoda buffer ke baad next; dur unknown: 12 min hard cap
-        pos = position(s)
-        if dur and pos > dur + 3:
+        if dur and position(s) > dur + 8:          # stream-end event miss ho jaye to
             asyncio.create_task(advance(cid, gen)); return
-        if (not dur) and pos > 720:
-            asyncio.create_task(advance(cid, gen)); return
-        # har ~15s card refresh (har tick nahi — flood se bachao)
-        if int(pos) % 15 < 6:
-            await refresh_card(cid, full=False)
+        await refresh_card(cid, full=False)
 
 
 # ── raat 12 baje (IST) safai ──
@@ -504,14 +553,43 @@ async def stream(cid, path, video=False):
         kw["audio_parameters"] = AudioQuality.MEDIUM
     except ImportError: pass
     await call.play(cid, MediaStream(path, **kw))
+    try: await call_do(("resume", "resume_stream"), cid)
+    except Exception: pass
     try: await call_do(("change_volume_call",), cid, st(cid)["vol"])
     except Exception as e: print(f"[MUSIC-VC] volume: {type(e).__name__}")
 
 
 async def prefetch(s):
-    if s["q"]:
-        try: await download(s["q"][0])
-        except Exception as e: print(f"[MUSIC-VC] prefetch: {e}")
+    try:
+        if s["q"]:
+            await download(s["q"][0])
+        elif s["auto"] and not s["next"]:
+            gen, t = s["gen"], await autoplay_pick(s)
+            if t and gen == s["gen"]:
+                await download(t)
+                if gen == s["gen"]: s["next"] = t
+    except Exception as e: print(f"[MUSIC-VC] prefetch: {type(e).__name__}: {e}")
+
+
+async def next_track(s):
+    """Queue -> pehle se tayyar autoplay gaana -> naya autoplay. Download bhi yahin."""
+    t = s["q"].pop(0) if s["q"] else None
+    if not t and s["auto"]:
+        ready, s["next"] = s["next"], None
+        t = ready if ready and ready.get("lang") == s["lang"] else await autoplay_pick(s)
+    if not t: return None, None
+    try: return t, await download(t)
+    except asyncio.CancelledError: raise
+    except Exception as e:
+        e.track = t
+        raise
+
+
+def vc_blocked(e):
+    """VC band hai ya assistant ke paas permission nahi: agla gaana try karna bekaar."""
+    name, text = type(e).__name__, str(e).lower()
+    return ("GroupCall" in name or "ChatAdminRequired" in name or "admin privileges" in text
+            or "chat_admin_required" in text or "groupcall_forbidden" in text)
 
 
 async def advance(cid, gen=None):
@@ -522,29 +600,38 @@ async def advance(cid, gen=None):
         s["gen"] += 1; mine = s["gen"]
         old, s["cur"] = s["cur"], None
         cleanup(old); await drop_card(s)
+        if old:                                     # skip par purana gaana turant roko
+            try: await call_do(("pause", "pause_stream"), cid)
+            except Exception: pass
         for _ in range(4):                          # kharab gaana ho to agla
-            t = s["q"].pop(0) if s["q"] else None
+            t = None
             try:
-                if not t and s["auto"]: t = await autoplay_pick(s)
+                loader = s["loader"] = asyncio.create_task(next_track(s))
+                await asyncio.wait({loader})
+                if s["loader"] is loader: s["loader"] = None
+                if mine != s["gen"]: return
+                if loader.cancelled(): continue     # loading ke beech skip dabaya
+                t, path = loader.result()
                 if not t: break
-                path = await download(t)
-                if mine != s["gen"]: cleanup(t); return
                 if not t["dur"]: t["dur"] = int(await M._vc_duration(path, 0) or 0)
                 await stream(cid, path, t.get("video", False))
                 if mine != s["gen"]:                # beech me /stop aa gaya
                     await leave(cid); cleanup(t); return
             except Exception as e:
+                t = t or getattr(e, "track", None)
                 cleanup(t)
                 print(f"[MUSIC-VC] play: {type(e).__name__}: {e}")
-                if "GroupCall" in type(e).__name__:
-                    s["q"].clear()
-                    await s["bot"].send_message(cid, "🎙 Pehle group me Voice Chat start karo, phir /play likho.")
+                if vc_blocked(e):
+                    s["q"].clear(); s["next"] = None
+                    await say(s, cid, "🎙 <b>Voice Chat me nahi aa paya.</b>\n1) Group me Voice Chat start karo\n"
+                                      "2) Assistant ko admin banao (Manage Video Chats)\nPhir /play likho.")
                     break
-                await s["bot"].send_message(cid, f"❌ Play nahi hua: {html.escape(str(e)[:100] or type(e).__name__)}", parse_mode="HTML")
+                await say(s, cid, f"❌ Play nahi hua: {html.escape(str(e)[:100] or type(e).__name__)}")
                 continue
             s.update(cur=t, start=time.time(), elapsed=0, paused=False, muted=False, count=s["count"] + 1)
-            s["hist"] = (s["hist"] + [t["title"].lower()])[-40:]
-            s.update(lang=t.get("lang") or s["lang"], mood=t.get("mood", s["mood"]))
+            s["hist"] = (s["hist"] + [song_key(t["title"])])[-150:]
+            _store(cid, "music_hist", s["hist"])
+            if t["by"] == "Autoplay": s["lang"] = t.get("lang") or s["lang"]
             await send_card(s, cid)
             s["tick"] = asyncio.create_task(ticker(cid, mine))
             asyncio.create_task(prefetch(s))
@@ -553,6 +640,19 @@ async def advance(cid, gen=None):
         if s["bot"]:
             try: remember(s["bot"], await s["bot"].send_message(cid, ended_text(), parse_mode="HTML"))
             except Exception: pass
+
+
+async def say(s, cid, text):
+    """Message bhejne me network error aaye to bhi player na atke."""
+    try: await s["bot"].send_message(cid, text, parse_mode="HTML")
+    except Exception as e: print(f"[MUSIC-VC] send: {type(e).__name__}")
+
+
+def cancel_loading(s):
+    t = s.get("loader")
+    if t and not t.done():
+        t.cancel(); return True
+    return False
 
 
 async def leave(cid):
@@ -564,6 +664,7 @@ async def leave(cid):
 async def stop(cid):
     s = st(cid)
     s["gen"] += 1
+    cancel_loading(s); s["next"] = None
     cleanup(s["cur"])
     for t in s["q"]: cleanup(t)
     s["q"].clear(); s["cur"] = None
@@ -590,7 +691,12 @@ async def control(cid, key):
         rows = [f"{i}. {t['title'][:35]}" for i, t in enumerate(s["q"][:5], 1)]
         now = f"▶️ {s['cur']['title'][:35]}\n" if s["cur"] else ""
         return (now + "\n".join(rows)) or "Queue khali hai"
-    if not s["cur"]: return "Abhi kuch nahi baj raha"
+    if not s["cur"]:
+        if s["loader"] and key == "skip":
+            cancel_loading(s); return "⏭ Skip"
+        if s["loader"] and key == "stop":
+            await stop(cid); return "⏹ Band kar diya"
+        return "Abhi kuch nahi baj raha"
     if key == "skip":
         await advance(cid, s["gen"]); return "⏭ Skip"
     if key == "stop":
@@ -673,12 +779,13 @@ async def ask_vote(bot, cid, key):
 async def perform(bot, cid, key, by):
     """Skip/stop ka message group me; baaki ka chhota text return."""
     s = st(cid)
-    if not s["cur"] and key not in ("auto", "queue"): return "Abhi kuch nahi baj raha"
+    if not s["cur"] and not s["loader"] and key not in ("auto", "queue"): return "Abhi kuch nahi baj raha"
     if key in ("skip", "stop"):
         VOTES.pop((cid, key), None)
         word = "sᴋɪᴩᴩᴇᴅ" if key == "skip" else "ᴇɴᴅᴇᴅ/sᴛᴏᴩᴩᴇᴅ"
         remember(bot, await bot.send_message(cid, ended_text(by, word), parse_mode="HTML"))
-        if key == "skip": await advance(cid, s["gen"])
+        if key == "skip":
+            if not cancel_loading(s): await advance(cid, s["gen"])
         else: await stop(cid)
         return ""
     return await control(cid, key)
@@ -720,6 +827,7 @@ async def cmd_play(update, context):
     s["bot"] = bot
     if len(s["q"]) >= 30: await note.edit_text("📜 Queue full hai (30)."); return
     s["q"].append(found[0])
+    learn_taste(chat.id, s, found[0])
     if s["cur"] or s["lock"].locked():
         await note.edit_text(queue_card(found[0], len(s["q"])), parse_mode="HTML", reply_markup=queue_buttons())
         remember(bot, note)
@@ -763,7 +871,7 @@ async def cmd_control(update, context):
            "vcmute": "mute", "vcunmute": "mute", "autoplay": "auto", "queue": "queue"}[name]
     s = st(cid); s["bot"] = s["bot"] or bot
     if key != "queue" and not await is_admin(bot, cid, update.effective_user.id, msg):
-        if key in ("skip", "stop", "pause", "resume") and s["cur"]: await ask_vote(bot, cid, key)
+        if key in ("skip", "stop", "pause", "resume") and (s["cur"] or s["loader"]): await ask_vote(bot, cid, key)
         else: await bot.send_message(cid, "❌ Ye sirf group admin kar sakte hain")
         return
     if (name == "vcmute" and s["muted"]) or (name == "vcunmute" and not s["muted"]):
@@ -894,7 +1002,7 @@ def only_group(fn):
     async def run(update, context):
         if not update.effective_message or update.effective_chat.type not in GROUPS or not update.effective_user: return
         # /stop: music na baj raha ho to purana tag-stop chalne do
-        if update.effective_message.text.lower().startswith("/stop") and not st(update.effective_chat.id)["cur"]: return
+        if update.effective_message.text.lower().startswith("/stop") and not (st(update.effective_chat.id)["cur"] or st(update.effective_chat.id)["loader"]): return
         if await should_answer(context.bot, update.effective_chat.id) and claim(update.effective_message):
             await fn(update, context)
         raise ApplicationHandlerStop
