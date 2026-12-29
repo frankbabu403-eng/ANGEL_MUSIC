@@ -1210,28 +1210,41 @@ async def fetch_music_search(query: str, limit: int = 15) -> dict:
         }]}
 
     try:
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
             for _k in list(MUSIC_KEYS):
-                # 1) query param (primary)
-                r = await client.get(f"{MUSIC_API}/search", params={"q": q, "limit": limit, "api_key": _k})
+                r = None
+                for _attempt in range(3):  # network jhatka → retry
+                    try:
+                        r = await client.get(f"{MUSIC_API}/search", params={"q": q, "limit": limit, "api_key": _k})
+                        break
+                    except (httpx.TransportError, httpx.TimeoutException) as _ne:
+                        print(f"[MUSIC] search network try {_attempt+1}: {type(_ne).__name__}", flush=True)
+                        await asyncio.sleep(0.4 * (_attempt + 1))
+                if r is None:
+                    error = "Network fail (search)"
+                    continue
                 last_status = r.status_code
                 if r.status_code in (401, 403):
-                    # 2) header style
-                    r2 = await client.get(
-                        f"{MUSIC_API}/search",
-                        params={"q": q, "limit": limit},
-                        headers={"X-API-Key": _k, "x-api-key": _k},
-                    )
-                    last_status = r2.status_code
-                    if r2.status_code not in (401, 403):
-                        r = r2
-                    else:
-                        body = (r.text or "")[:120]
-                        print(f"[MUSIC] search key HTTP {r.status_code}: {body}", flush=True)
-                        # Search endpoint key reject kare to bhi /download kaam kar sakta hai —
-                        # yahan key rotate mat karo; download pe fail hone do.
-                        error = f"API {r.status_code}: {body}"
-                        break
+                    r2 = None
+                    for _attempt in range(2):
+                        try:
+                            r2 = await client.get(
+                                f"{MUSIC_API}/search",
+                                params={"q": q, "limit": limit},
+                                headers={"X-API-Key": _k, "x-api-key": _k},
+                            )
+                            break
+                        except (httpx.TransportError, httpx.TimeoutException):
+                            await asyncio.sleep(0.3)
+                    if r2 is not None:
+                        last_status = r2.status_code
+                        if r2.status_code not in (401, 403):
+                            r = r2
+                        else:
+                            body = (r.text or "")[:120]
+                            print(f"[MUSIC] search key HTTP {r.status_code}: {body}", flush=True)
+                            error = f"API {r.status_code}: {body}"
+                            break
                 if r.status_code == 200:
                     try:
                         out = _mu_parse(r.json(), q, limit)
@@ -1245,7 +1258,6 @@ async def fetch_music_search(query: str, limit: int = 15) -> dict:
                     body = (r.text or "")[:120]
                     error = f"API {r.status_code}: {body}"
                     print(f"[MUSIC] annie search HTTP {r.status_code}: {body}", flush=True)
-                    # /search public nahi / 404 / 405 → direct name play
                     if r.status_code in (400, 404, 405, 429, 501, 502, 503):
                         break
     except Exception as e:
@@ -16008,7 +16020,10 @@ def _ub_register(c):
             try:
                 dur = await _vc_play_media(c, ev, cid)
             except Exception as e:
-                await msg.edit(f"❌ Play nahi hua: {html.escape(type(e).__name__)} — {html.escape(str(e)[:150])}", parse_mode="html"); return
+                msg_txt = str(e)
+                if "admin privileges" in msg_txt.lower() or "ChatAdminRequired" in type(e).__name__:
+                    await msg.edit("❌ Play nahi hua: <b>Admin privileges required</b>\nAssistant ko group me Admin banao + Manage Video Chats ON rakho.", parse_mode="html"); return
+                await msg.edit(f"❌ Play nahi hua: {html.escape(type(e).__name__)} — {html.escape(msg_txt[:150])}", parse_mode="html"); return
             _vc_watch_set(c, cid, True)
             await msg.edit(f"🎙 VC me play ho raha hai ▶️ ({int(dur // 60)}:{int(dur % 60):02d})\nKhatam hote hi main VC se nikal jaunga. Roakne ko <code>.vcend</code>", parse_mode="html")
         except Exception as e:

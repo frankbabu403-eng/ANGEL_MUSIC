@@ -57,6 +57,11 @@ python main.py
 5. Health check path is `/health` — keep it lightweight.
 
 ## Changelog (this patch)
+- **music_vc.py full fix**: solid skip (loader cancel + gen lock), autoplay by user mind (Hindi/Bhojpuri/English + mood), network retries, clear admin-privilege help, no random VC leave while queue/auto still has work
+- **main.py**: music search network retries (3x), clearer ChatAdminRequired message
+
+## Changelog (previous)
+
 - Removed ~146 KB of embedded base64 JPEG from `_WEB_HTML`
 - Replaced with lightweight CSS art (same visual spirit, zero binary)
 - Removed hardcoded `RITESH_API_KEY` from `music_vc.py`
