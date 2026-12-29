@@ -28,7 +28,7 @@ python main.py
 | Variable | Required | Description |
 |---|---|---|
 | `BOT_TOKEN` | ✅ | BotFather token |
-| `MUSIC_API_KEY` | recommended | [alonexraj free key](https://api.alonexraj.shop/account) — comma se multiple |
+| `MUSIC_API_KEY` (also accepts `RITESH_API_KEY`, `RUHI_API_KEY`, `YT_API_KEY`, `YOUTUBE_API_KEY`, `ANNIE_API_KEY`) | recommended | [alonexraj free key](https://api.alonexraj.shop/account) — comma se multiple |
 | `RITESH_API_KEY` | VC / YT | riteshyt API key (no hardcoded fallback) |
 | `TG_API_ID` / `TG_API_HASH` | VC / userbot | my.telegram.org |
 | `ASSISTANT_SESSION` | VC | Telethon string session |

@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: aiko-telegram-bot
+    name: angel-music-bot
     runtime: docker
     plan: starter            # Disk chahiye to paid plan; free me data restart pe ud jata hai
     healthCheckPath: /health
@@ -24,6 +24,24 @@ services:
         sync: false
       - key: RITESH_API_KEY
         sync: false
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: OWNER_ID
+        sync: false
+      - key: STRING_SESSION
+        sync: false
+      - key: RITESH_API
+        value: https://api.riteshyt.in
+      - key: RITESH_API_URL
+        sync: false
+      - key: RUHI_API_KEY
+        sync: false
+      - key: YT_API_KEY
+        sync: false
+      - key: VPLAY_HEIGHT
+        value: "720"
       - key: MONGO_URL
         sync: false          # Render dashboard me apna MongoDB Atlas connection string daalo (permanent data)
     disk:

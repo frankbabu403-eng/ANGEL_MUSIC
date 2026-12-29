@@ -51,8 +51,16 @@ ADMINS, VOTES = {}, {}
 VOTES_NEEDED = max(1, int(os.getenv("MUSIC_VOTES", "5") or 5))
 IST = 19800
 
-YT_API = os.getenv("RITESH_API", "https://api.riteshyt.in").strip().rstrip("/")
-YT_KEY = os.getenv("RITESH_API_KEY", "").strip()
+# Accept the historical and current deployment variable names. A common cause of
+# "API key nahi hai" was setting MUSIC_API_KEY/RUHI_API_KEY while this module
+# only read RITESH_API_KEY.
+YT_API = (os.getenv("RITESH_API_URL") or os.getenv("RITESH_API") or
+          os.getenv("MUSIC_API_URL") or os.getenv("PRIMARY_API_URL") or
+          "https://api.riteshyt.in").strip().rstrip("/")
+YT_KEY = next((os.getenv(k, "").strip() for k in (
+    "MUSIC_API_KEY", "RITESH_API_KEY", "RUHI_API_KEY", "YT_API_KEY",
+    "YOUTUBE_API_KEY", "ANNIE_API_KEY"
+) if os.getenv(k, "").strip()), "")
 
 
 def _secs(v):
@@ -119,7 +127,10 @@ async def api_download(t):
             async with httpx.AsyncClient(timeout=httpx.Timeout(25, read=150), follow_redirects=True) as h:
                 async with h.stream("GET", f"{YT_API}/download", params=params) as r:
                     if r.status_code != 200:
-                        raise RuntimeError(f"API HTTP {r.status_code}")
+                        body = (await r.aread())[:180].decode("utf-8", "ignore")
+                        if r.status_code in (401, 403):
+                            raise RuntimeError(f"API key rejected (HTTP {r.status_code})")
+                        raise RuntimeError(f"API HTTP {r.status_code}: {body}")
                     kind = r.headers.get("content-type", "")
                     if "json" in kind or "text/" in kind:
                         raise RuntimeError("API ne file nahi di")
@@ -410,14 +421,23 @@ def _video_file(t):
         info = y.extract_info(src, download=True)
         if "entries" in info:
             info = info["entries"][0]
-        path = info["requested_downloads"][0]["filepath"]
+        requested = info.get("requested_downloads") or []
+        path = (requested[0].get("filepath") if requested else None) or info.get("filepath")
+        if not path or not os.path.isfile(path):
+            # yt-dlp may report the merged path only after prepare_filename().
+            path = y.prepare_filename(info)
+            stem, _ext = os.path.splitext(path)
+            if not os.path.isfile(path) and os.path.isfile(stem + ".mp4"):
+                path = stem + ".mp4"
+        if not path or not os.path.isfile(path) or os.path.getsize(path) < 10240:
+            raise RuntimeError("yt-dlp video file nahi bana saka")
     t["dur"] = t["dur"] or int(info.get("duration") or 0)
     return path
 
 
 async def _fetch(key, t):
     try:
-        path, why = None, "API key nahi hai"
+        path, why = None, ("API key nahi hai (RITESH_API_KEY / MUSIC_API_KEY / RUHI_API_KEY set karein)" if not YT_KEY else "API download fail")
         if YT_KEY:
             for attempt in (1, 2, 3):
                 try:
@@ -1065,7 +1085,12 @@ async def cmd_play(update, context):
     if len(s["q"]) >= 30:
         await note.edit_text("📜 Queue full hai (30).")
         return
+    # A manually requested song always has priority over an autoplay prefetch.
+    # Queue is consumed before autoplay in next_track(); clear stale prefetched
+    # autoplay as an extra guard against a loader already preparing it.
     s["q"].append(found[0])
+    if s.get("next") and s["next"].get("by") == "Autoplay":
+        s["next"] = None
     learn_taste(chat.id, s, found[0])
     if s["cur"] or s["lock"].locked():
         await note.edit_text(queue_card(found[0], len(s["q"])), parse_mode="HTML", reply_markup=queue_buttons())

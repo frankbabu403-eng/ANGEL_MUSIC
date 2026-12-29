@@ -68,12 +68,12 @@ def keep_alive():
                     except Exception as db_error:
                         LOGGER("RUHIMUSIC").warning(f"DB stats error: {db_error}")
 
-                bot_name = getattr(config, "BOT_NAME", "Ruhi Music Bot")
+                bot_name = getattr(config, "BOT_NAME", "Angel Music Bot")
                 owner_username = getattr(config, "OWNER_USERNAME", "OFFLINE_HACKER_FRANK")
                 bot_username = getattr(config, "BOT_USERNAME", "vaishaliTune_bot")
 
                 return f"""<!DOCTYPE html>
-<html><head><title>Ruhi Music Bot</title>
+<html><head><title>Angel Music Bot</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="refresh" content="30">
 <style>
@@ -94,7 +94,7 @@ body{{font-family:'Segoe UI',sans-serif;background:linear-gradient(135deg,#0f0c2
 .ir:last-child{{border:none}}.ir .k{{color:#888}}.ir .vl{{color:#ddd;font-weight:500}}
 .f{{text-align:center;margin-top:30px;color:#555;font-size:.8em}}.f a{{color:#7c6cff;text-decoration:none}}
 </style></head><body><div class="c">
-<div class="h"><h1>🎵 Ruhi Music Bot</h1><div class="sb"><span class="dot"></span><span style="color:#00ff88;font-size:.9em">Online & Running</span></div></div>
+<div class="h"><h1>🎵 Angel Music Bot</h1><div class="sb"><span class="dot"></span><span style="color:#00ff88;font-size:.9em">Online & Running</span></div></div>
 <div class="sg">
 <div class="sc"><div class="i">👥</div><div class="v">{total_users}</div><div class="l">Total Users</div></div>
 <div class="sc"><div class="i">💬</div><div class="v">{total_chats}</div><div class="l">Total Chats</div></div>
@@ -309,7 +309,7 @@ async def init():
         asyncio.create_task(_auto_restart_loop(auto_restart_hours))
         LOGGER("RUHIMUSIC").info(f"🔄 ᴀᴜᴛᴏ-ʀᴇꜱᴛᴀʀᴛ ᴇɴᴀʙʟᴇᴅ: ᴇᴠᴇʀʏ {auto_restart_hours}h")
 
-    LOGGER("RUHIMUSIC").info("✅ Ruhi music Bot Started Successfully!")
+    LOGGER("RUHIMUSIC").info("✅ Angel Music Bot Started Successfully!")
     await idle()
     await app.stop()
     await userbot.stop()

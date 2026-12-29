@@ -15,14 +15,14 @@ from pyrogram import filters
 load_dotenv()
 
 # ── Required ──────────────────────────────────────────────
-API_ID = int(getenv("API_ID", "0"))
-API_HASH = getenv("API_HASH", "")
+API_ID = int(getenv("API_ID") or getenv("TG_API_ID", "0"))
+API_HASH = getenv("API_HASH") or getenv("TG_API_HASH", "")
 BOT_TOKEN = getenv("BOT_TOKEN", "")
-MONGO_DB_URI = getenv("MONGO_DB_URI", "")
-OWNER_ID = int(getenv("OWNER_ID", "0"))
+MONGO_DB_URI = getenv("MONGO_DB_URI") or getenv("MONGO_URL", "")
+OWNER_ID = int(getenv("OWNER_ID", "0") or "0")
 
 # Assistant string sessions (Pyrogram)
-STRING1 = getenv("STRING_SESSION") or getenv("STRING1") or None
+STRING1 = getenv("STRING_SESSION") or getenv("STRING1") or getenv("ASSISTANT_SESSION") or None
 STRING2 = getenv("STRING_SESSION2") or getenv("STRING2") or None
 STRING3 = getenv("STRING_SESSION3") or getenv("STRING3") or None
 STRING4 = getenv("STRING_SESSION4") or getenv("STRING4") or None
@@ -31,7 +31,7 @@ STRING5 = getenv("STRING_SESSION5") or getenv("STRING5") or None
 # ── Owner / Bot info ──────────────────────────────────────
 OWNER_NAME = getenv("OWNER_NAME", "Owner")
 OWNER_USERNAME = getenv("OWNER_USERNAME", "OFFLINE_HACKER_FRANK")
-BOT_NAME = getenv("BOT_NAME", "Angel Music")
+BOT_NAME = getenv("BOT_NAME", "Angel Music Bot")
 BOT_USERNAME = getenv("BOT_USERNAME", "")
 
 # ── Optional ──────────────────────────────────────────────
@@ -46,8 +46,8 @@ SPOTIFY_CLIENT_SECRET = getenv("SPOTIFY_CLIENT_SECRET", "")
 
 # YouTube / cookies / custom API
 COOKIE_URL = getenv("COOKIE_URL", "")
-RUHI_API_KEY = getenv("RUHI_API_KEY", "")
-PRIMARY_API_URL = getenv("PRIMARY_API_URL", "")
+RUHI_API_KEY = (getenv("RUHI_API_KEY") or getenv("RITESH_API_KEY") or getenv("MUSIC_API_KEY") or getenv("YT_API_KEY") or "")
+PRIMARY_API_URL = (getenv("PRIMARY_API_URL") or getenv("RITESH_API") or getenv("RITESH_API_URL") or "")
 FALLBACK_API_URL = getenv("FALLBACK_API_URL", "")
 
 # Heroku (optional)

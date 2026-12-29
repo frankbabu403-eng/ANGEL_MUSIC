@@ -1,5 +1,12 @@
 import asyncio, html, json, random, time, os, datetime, re, math, tempfile, shutil, uuid
 
+# Load .env before reading BOT_TOKEN/API settings (Render/VPS env still takes precedence).
+try:
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"), override=False)
+except Exception as _dotenv_error:
+    print(f"[BOOT] .env loader unavailable: {type(_dotenv_error).__name__}", flush=True)
+
 # ═══════════════════════════════════════════════════
 #  🛡 SUPERVISOR — bot process kisi bhi wajah se mar jaye (SIGKILL / OOM / os._exit / crash)
 #  to ye halka parent process use KHUD dobara chalu kar deta hai. Band karne: env SUPERVISOR=0
@@ -289,7 +296,7 @@ BOT_NAME  = "‧₊˚𝑨𝒊𝒌𝒐˚₊‧🥀"
 DEVELOPER = "@OFFLINE_HACKER_FRANK"
 DEV_URL   = "https://t.me/OFFLINE_HACKER_FRANK"
 BOT_USERNAME = "ARU_CHATBOT"
-VERSION   = "v49.1 ✨ Music keys ANNIE + ritesh fallback"
+VERSION   = "v49.2 ✨ Music key aliases + queue priority fixes"
 
 # ══ 🎵 MUSIC API ══
 # AnnieMusic / All-Market (song name / YouTube URL → audio/video)
@@ -311,17 +318,12 @@ def _mu_parse_keys(*raw_parts):
     return keys
 
 # User env keys FIRST — purani hardcoded dead key kabhi pehle mat lagao
-_MUSIC_ENV = os.getenv("MUSIC_API_KEY") or os.getenv("ANNIE_API_KEY") or os.getenv("MUSIC_KEYS") or ""
+_MUSIC_ENV = " ".join(os.getenv(_name, "") for _name in (
+    "MUSIC_API_KEY", "ANNIE_API_KEY", "MUSIC_KEYS", "RITESH_API_KEY",
+    "RUHI_API_KEY", "YT_API_KEY", "YOUTUBE_API_KEY", "MUSIC_FALLBACK_KEYS"
+))
+# Read every documented alias; do not silently fall back to stale hard-coded keys.
 MUSIC_KEYS = _mu_parse_keys(_MUSIC_ENV)
-# Built-in + env fallbacks (user key pehle; fail par rotate)
-_MUSIC_BUILTIN = "ANNIE-5859d40ac8a39ab5b296a466,riteshpermanent_973c358b10543f3501e47e26"
-if not MUSIC_KEYS:
-    MUSIC_KEYS = _mu_parse_keys(os.getenv("MUSIC_FALLBACK_KEYS", ""), _MUSIC_BUILTIN)
-else:
-    # user keys ke baad builtin bhi try ho (agar pehli invalid ho)
-    for _bk in _mu_parse_keys(os.getenv("MUSIC_FALLBACK_KEYS", ""), _MUSIC_BUILTIN):
-        if _bk not in MUSIC_KEYS:
-            MUSIC_KEYS.append(_bk)
 MUSIC_API_KEY = MUSIC_KEYS[0] if MUSIC_KEYS else ""
 
 def _mu_next_key(bad):
