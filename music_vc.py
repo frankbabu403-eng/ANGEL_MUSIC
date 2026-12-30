@@ -92,7 +92,7 @@ async def api_search(q, limit=10):
     if not YT_KEY:
         return []
     try:
-        r = await _http_get(f"{YT_API}/search", {"q": q, "limit": limit, "api_key": YT_KEY}, timeout=6, attempts=3)
+        r = await _http_get(f"{YT_API}/search", {"q": q, "limit": limit, "api_key": YT_KEY}, timeout=3.5, attempts=2)
         r.raise_for_status()
         out = []
         for x in r.json().get("result") or []:
@@ -437,8 +437,51 @@ def _video_file(t):
     return path
 
 
+def _direct_url(t):
+    """YouTube ka seedha audio link (poori file download ka wait nahi)."""
+    import yt_dlp
+    vid = t["id"]
+    src = f"https://youtu.be/{vid}" if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) else f"ytsearch1:{t['title']}"
+    opts = {"format": "bestaudio/best", "noplaylist": True, "quiet": True, "no_warnings": True, "socket_timeout": 6}
+    if os.getenv("YT_COOKIES"):
+        opts["cookiefile"] = os.getenv("YT_COOKIES")
+    with yt_dlp.YoutubeDL(opts) as y:
+        info = y.extract_info(src, download=False)
+    if "entries" in info:
+        info = info["entries"][0]
+    t["dur"] = t["dur"] or int(info.get("duration") or 0)
+    t["headers"] = info.get("http_headers") or None
+    return info["url"]
+
+
+async def _first_audio(t):
+    """Direct link aur API file dono saath; jo pehle mile wahi bajega."""
+    tasks = [asyncio.create_task(asyncio.wait_for(asyncio.to_thread(_direct_url, t), 12))]
+    if YT_KEY:
+        tasks.append(asyncio.create_task(asyncio.wait_for(api_download(t), 240)))
+    pending = set(tasks)
+    try:
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for d in done:
+                if not d.exception():
+                    return d.result()
+                print(f"[MUSIC-VC] source: {type(d.exception()).__name__}")
+        return None
+    finally:
+        for p in pending:
+            p.cancel()
+
+
 async def _fetch(key, t):
     try:
+        if not t.get("video") and not t.get("no_direct"):
+            found = await _first_audio(t)
+            if found and found.startswith("http"):
+                return found
+            if found:
+                CACHE[key] = found
+                return found
         path, why = None, ("API key nahi hai (RITESH_API_KEY / MUSIC_API_KEY / RUHI_API_KEY set karein)" if not YT_KEY else "API download fail")
         if YT_KEY:
             try:
@@ -469,6 +512,8 @@ async def _fetch(key, t):
 
 async def download(t):
     key = ("v:" if t.get("video") else "a:") + (t["id"] or t["title"])
+    if t.get("no_direct"):
+        key = "f" + key
     if key in CACHE and os.path.exists(CACHE[key]):
         t["path"] = CACHE[key]
         return CACHE[key]
@@ -536,6 +581,7 @@ async def autoplay_pick(s):
 def cleanup(t):
     if t:
         t["path"] = None
+        t.pop("no_direct", None)
 
 
 async def card(t):
@@ -549,80 +595,67 @@ async def card(t):
             pass
 
     def draw():
+        here = os.path.dirname(os.path.abspath(__file__))
         try:
             art = Image.open(io.BytesIO(raw)).convert("RGB")
         except Exception:
-            art = Image.new("RGB", (800, 800), (60, 0, 20))
-        W, H, red, cyan = 1280, 720, (255, 20, 60), (0, 240, 255)
-        bg = ImageOps.fit(art, (W, H)).filter(ImageFilter.GaussianBlur(20)).point(lambda p: p * 0.22)
-        bg = Image.blend(bg, Image.new("RGB", (W, H), (25, 0, 8)), 0.45)
-        d = ImageDraw.Draw(bg)
-        for y in range(0, H, 6):                                   # scan lines
-            d.line((0, y, W, y), fill=(0, 0, 0), width=1)
-        frame = [(24, 70), (70, 24), (1210, 24), (1256, 70), (1256, 650), (1210, 696), (70, 696), (24, 650)]
-        hexa = [(300, 110), (517, 235), (517, 485), (300, 610), (83, 485), (83, 235)]
-        glow = Image.new("RGB", (W, H))
-        g = ImageDraw.Draw(glow)
-        g.line(frame + frame[:1], fill=red, width=12)
-        g.line(hexa + hexa[:1], fill=red, width=30)
-        bg = ImageChops.screen(bg, glow.filter(ImageFilter.GaussianBlur(14)))
-        mask = Image.new("L", (W, H), 0)
+            art = Image.new("RGB", (800, 800), (60, 0, 40))
+        bg = Image.open(os.path.join(here, "frank_banner.jpg")).convert("RGB")
+
+        hexa = [(357, 190), (603, 320), (603, 586), (357, 726), (111, 586), (111, 320)]
+        mask = Image.new("L", bg.size, 0)
         ImageDraw.Draw(mask).polygon(hexa, fill=255)
-        cover = Image.new("RGB", (W, H))
-        cover.paste(ImageOps.fit(art, (500, 500)), (50, 110))
+        cover = Image.new("RGB", bg.size)
+        cover.paste(ImageOps.fit(art, (492, 536)), (111, 190))
         bg.paste(cover, (0, 0), mask)
         d = ImageDraw.Draw(bg)
-        d.line(hexa + hexa[:1], fill=red, width=7)
-        d.line(frame + frame[:1], fill=red, width=4)
-        for x, y, dx, dy in ((44, 44, 1, 1), (1236, 44, -1, 1), (44, 676, 1, -1), (1236, 676, -1, -1)):
-            d.line((x, y + 50 * dy, x, y, x + 50 * dx, y), fill=cyan, width=4)
 
         def font(n, text=""):
-            name = "NotoSansDevanagari-Bold.ttf" if re.search("[\u0900-\u097f]", text) else "DejaVuSans-Bold.ttf"
-            try:
-                return ImageFont.truetype(name, n)
-            except OSError:
-                return ImageFont.load_default(n)
+            deva = re.search("[\u0900-\u097f]", text)
+            names = ["NotoSansDevanagari-Bold.ttf"] if deva else ["DejaVuSans-Bold.ttf"]
+            for name in names + [os.path.join(here, "Arimo.ttf"), os.path.join(here, "font.ttf")]:
+                try:
+                    return ImageFont.truetype(name, n)
+                except OSError:
+                    pass
+            return ImageFont.load_default(n)
 
-        def clip(x, f, width=620):
+        def clip(x, f, width):
             if d.textlength(x, font=f) <= width:
                 return x
             while x and d.textlength(x + "…", font=f) > width:
                 x = x[:-1]
             return x + "…"
 
-        def glitch(xy, text, f):
-            x, y = xy
-            d.text((x - 4, y), text, font=f, fill=cyan)
-            d.text((x + 4, y), text, font=f, fill=red)
-            d.text((x, y), text, font=f, fill="white")
+        def center(x, y, text, f, fill):
+            d.text((x, y), text, font=f, fill=fill, anchor="mm", stroke_width=2, stroke_fill=(0, 0, 0))
 
-        glitch((580, 100), "NOW PLAYING", font(62))
-        d.line((580, 192, 1200, 192), fill=red, width=3)
-        tf, af = font(44, t["title"]), font(30, t["artist"])
+        # purana title / singer / time dhak kar naya likho
+        d.rounded_rectangle((742, 298, 1606, 466), 18, fill=(10, 6, 22))
+        tf = font(56, t["title"])
         first, words = "", t["title"].split()
-        while words and d.textlength(f"{first} {words[0]}".strip(), font=tf) <= 620:
+        while words and d.textlength(f"{first} {words[0]}".strip(), font=tf) <= 810:
             first = f"{first} {words.pop(0)}".strip()
         rest = " ".join(words)
         if not first:
-            first, rest = clip(rest, tf), ""
-        d.text((580, 210), first, font=tf, fill="white")
+            first, rest = clip(rest, tf, 810), ""
         if rest:
-            d.text((580, 265), clip(rest, tf), font=tf, fill="white")
-        d.text((580, 325), clip(t["artist"], af), font=af, fill=cyan)
-        rnd = random.Random(t["title"])                            # har gaane ki alag wave
-        for i in range(39):
-            h, x = rnd.randint(14, 130), 580 + i * 16
-            d.rectangle((x, 500 - h, x + 9, 500), fill=(255, 20 + h, 60))
-        d.line((580, 540, 1200, 540), fill=(90, 90, 100), width=6)
-        d.line((580, 540, 650, 540), fill=red, width=8)
-        d.ellipse((640, 529, 662, 551), fill="white")
-        d.text((580, 570), "00:00", font=font(28), fill="white")
-        end = clock(t["dur"]) if t["dur"] else "LIVE"
-        d.text((1200 - d.textlength(end, font=font(28)), 570), end, font=font(28), fill="white")
-        d.text((580, 630), "FRANK PLAYER  //  VOICE CHAT LIVE", font=font(24), fill=red)
+            center(1175, 343, first, tf, "white")
+            center(1175, 414, clip(rest, tf, 810), tf, (255, 214, 40))
+        else:
+            center(1175, 378, first, tf, "white")
+        d.rounded_rectangle((1036, 472, 1404, 542), 22, fill=(16, 8, 34))
+        af = font(44, t["artist"])
+        center(1220, 507, clip(t["artist"], af, 360), af, (60, 240, 255))
+        d.rectangle((696, 652, 1584, 697), fill=(13, 8, 30))
+        d.rounded_rectangle((708, 668, 1575, 682), 7, fill=(90, 100, 160))
+        d.ellipse((704, 656, 742, 694), fill="white", outline=(255, 40, 80), width=4)
+        for box in ((700, 698, 832, 736), (1470, 698, 1580, 736)):
+            d.rectangle(box, fill=(13, 8, 30))
+        d.text((706, 716), "00:00", font=font(34), fill="white", anchor="lm")
+        d.text((1572, 716), clock(t["dur"]) if t["dur"] else "LIVE", font=font(34), fill="white", anchor="rm")
         out = io.BytesIO()
-        bg.save(out, "JPEG", quality=88)
+        bg.save(out, "JPEG", quality=90)
         out.seek(0)
         return out
 
@@ -639,20 +672,17 @@ def position(s):
 
 def caption(s):
     t = s["cur"]
-    title = html.escape(t["title"][:70])
+    title = html.escape(t["title"][:60])
     if re.fullmatch(r"[A-Za-z0-9_-]{11}", t["id"]):
         title = f'<a href="https://youtu.be/{t["id"]}">{title}</a>'
-    tags = [x for x in (s.get("lang"), s.get("mood")) if x]
-    mood = " • ".join(f"{ICONS.get(x, '🎶')} {x.upper()}" for x in tags)
-    head = "⏸ ᴘᴀᴜsᴇᴅ" if s["paused"] else "🔥 ɴᴏᴡ ᴘʟᴀʏɪɴɢ"
+    head = "⏸ PAUSED" if s["paused"] else "➲ STARTED STREAMING |"
     return (
-        f"☠️ <b>{head}</b> ☠️\n<code>▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰</code>\n"
-        f"<blockquote>💀 <b>ᴛɪᴛʟᴇ :</b> {title}\n"
-        f"⏱ <b>ᴅᴜʀᴀᴛɪᴏɴ :</b> {clock(t['dur']) + ' ᴍɪɴ' if t['dur'] else 'ʟɪᴠᴇ'}\n"
-        f"👤 <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :</b> {t.get('by_html') or html.escape(t['by'][:40])}\n"
-        f"🎭 <b>ᴍᴏᴏᴅ :</b> {mood}</blockquote>\n"
-        f"<blockquote>🔊 <b>ᴠᴏʟ :</b> {s['vol']}   🔂 <b>ʟᴏᴏᴘ :</b> {'ON' if s['loop'] else 'OFF'}   📜 <b>ǫᴜᴇᴜᴇ :</b> {len(s['q'])}\n"
-        f"⚡ <b>ᴍᴀᴅᴇ ʙʏ :</b> {html.escape(M.DEVELOPER)}</blockquote>"
+        f"<b>{head}</b>\n\n"
+        f"<blockquote>❍ <b>ᴛɪᴛʟᴇ :</b> {title}\n"
+        f"❍ <b>ᴅᴜʀᴀᴛɪᴏɴ :</b> {clock(t['dur']) + ' ᴍɪɴᴜᴛᴇs' if t['dur'] else 'ʟɪᴠᴇ'}\n"
+        f"❍ <b>ʀᴇǫᴜᴇsᴛᴇᴅ ʙʏ :</b> {t.get('by_html') or html.escape(t['by'][:40])}\n"
+        f"❍ <b>ᴠᴏʟ :</b> {s['vol']}  •  <b>ǫᴜᴇᴜᴇ :</b> {len(s['q'])}</blockquote>\n"
+        f"<blockquote>⚡ <b>ᴍᴀᴅᴇ ʙʏ :</b> {html.escape(M.DEVELOPER)}</blockquote>"
     )
 
 
@@ -666,18 +696,20 @@ def btn(text, key, style):
 def buttons(s):
     dur = s["cur"]["dur"] if s["cur"] else 0
     pos = min(position(s), dur) if dur else position(s)
-    n = int(10 * pos / dur) if dur else 5
-    bar = f"🔥 {clock(pos)} {'▰' * n}{'▱' * (10 - n)} {clock(dur) if dur else 'LIVE'}"
+    n = max(0, min(10, int(10 * pos / dur))) if dur else 10
+    bar = f"{clock(pos)} {'━' * n}♬{'─' * (10 - n)} {clock(dur) if dur else 'LIVE'}"
+    auto, loop = s.get("auto"), s["loop"]
     return InlineKeyboardMarkup([
-        [btn(bar, "time", "danger")],
-        [btn("▶️", "resume", "success"), btn("⏸", "pause", "primary"), btn("🔄", "replay", "success"),
-         btn("⏭", "skip", "primary"), btn("⏹", "stop", "danger")],
+        [btn(bar, "time", "primary")],
+        [btn("▷", "resume", "success"), btn("II", "pause", "primary"), btn("↻", "replay", "primary"),
+         btn("▶▶I", "skip", "primary"), btn("▢", "stop", "danger")],
+        [btn("🔁 ᴀᴜᴛᴏᴘʟᴀʏ : ON ✅" if auto else "🔁 ᴀᴜᴛᴏᴘʟᴀʏ : OFF ❌", "auto", "success" if auto else "primary")],
         [btn("🔉 Vol −", "voldown", "primary"), btn("🔇 Unmute" if s["muted"] else "🔈 Mute", "mute", "danger"),
          btn("🔊 Vol +", "volup", "success")],
-        [btn("♾ Auto ON" if s.get("auto") else "♾ Auto OFF", "auto", "success" if s.get("auto") else "primary"),
-         btn("🔂 Loop ON" if s["loop"] else "🔂 Loop OFF", "loop", "success" if s["loop"] else "primary"),
+        [btn("🔂 Loop ON" if loop else "🔂 Loop OFF", "loop", "success" if loop else "primary"),
          btn("🔀 Shuffle", "shuffle", "primary")],
-        [btn("📜 Queue", "queue", "primary"), btn("🧹 Clean", "clean", "success"), btn("☠️ Close", "close", "danger")],
+        [btn("📜 Queue", "queue", "success"), btn("🧹 Clean", "clean", "primary")],
+        [btn("✘ ᴄʟᴏsᴇ ✘", "close", "danger")],
     ])
 
 
@@ -755,7 +787,7 @@ async def repeat(cid, gen):
         if gen != s["gen"] or not s["cur"]:
             return
         try:
-            await stream(cid, await download(s["cur"]), s["cur"].get("video", False))
+            await stream(cid, await download(s["cur"]), s["cur"].get("video", False), headers=s["cur"].get("headers"))
             s.update(start=time.time(), elapsed=0, paused=False)
             return
         except Exception as e:
@@ -793,10 +825,14 @@ async def send_card(s, cid):
     remember(bot, s["msg"])
 
 
-async def stream(cid, path, video=False):
+async def stream(cid, path, video=False, seek=0, headers=None):
     _, call = await assistant()
     from pytgcalls.types import MediaStream
     kw = {} if video else {"video_flags": MediaStream.Flags.IGNORE}
+    if seek:
+        kw["ffmpeg_parameters"] = f"-ss {int(seek)}"
+    if headers and str(path).startswith("http"):
+        kw["headers"] = headers
     if video:
         from pytgcalls.types import VideoQuality
         kw["video_parameters"] = VideoQuality.SD_480p if os.getenv("VPLAY_HEIGHT") == "480" else VideoQuality.HD_720p
@@ -902,7 +938,14 @@ async def advance(cid, gen=None):
                     break
                 if not t["dur"]:
                     t["dur"] = int(await M._vc_duration(path, 0) or 0)
-                await stream(cid, path, t.get("video", False))
+                try:
+                    await stream(cid, path, t.get("video", False), headers=t.get("headers"))
+                except Exception as e:
+                    if not str(path).startswith("http") or vc_blocked(e):
+                        raise
+                    t["no_direct"] = True
+                    path = await download(t)
+                    await stream(cid, path, t.get("video", False))
                 if mine != s["gen"]:
                     await leave(cid)
                     cleanup(t)
@@ -993,7 +1036,11 @@ async def on_stream_update(*args):
     if name in ("StreamEnded", "StreamAudioEnded"):
         cid = u.chat_id
         s = S.get(cid)
-        if s and s["cur"] and position(s) > 3:
+        t = s["cur"] if s else None
+        if t and str(t.get("path")).startswith("http") and t["dur"] and position(s) < t["dur"] - 15:
+            t["no_direct"] = True
+            asyncio.create_task(repeat(cid, s["gen"]))
+        elif t and position(s) > 3:
             asyncio.create_task(repeat(cid, s["gen"]) if s["loop"] else advance(cid, s["gen"]))
 
 
@@ -1027,7 +1074,7 @@ async def control(cid, key):
         await stop(cid)
         return "⏹ Band kar diya"
     if key == "replay":
-        await stream(cid, await download(s["cur"]), s["cur"].get("video", False))
+        await stream(cid, await download(s["cur"]), s["cur"].get("video", False), headers=s["cur"].get("headers"))
         s.update(start=time.time(), elapsed=0, paused=False)
         await refresh_card(cid)
         return "↻ Dobara shuru"
@@ -1083,8 +1130,8 @@ def queue_card(t, pos):
     )
 
 
-def queue_buttons():
-    return InlineKeyboardMarkup([
+def queue_buttons(t=None):
+    return InlineKeyboardMarkup(([[btn("▶️ ABHI PLAY KARO", f"now:{t['qid']}", "success")]] if t else []) + [
         [btn("▶️", "resume", "success"), btn("⏸", "pause", "primary"), btn("⏭", "skip", "primary"), btn("⏹", "stop", "danger")],
         [btn("🔀 Shuffle", "shuffle", "primary"), btn("🧹 Clean", "clean", "success")],
         [btn("☠️ Close", "close", "danger")],
@@ -1152,15 +1199,35 @@ async def perform(bot, cid, key, by):
     return await control(cid, key)
 
 
+async def loading_anim(note, who):
+    word = "ᴍᴜsɪᴄ ʟᴏᴀᴅɪɴɢ"
+    try:
+        for n, i in enumerate((5, 9, len(word)), 1):
+            await asyncio.sleep(0.6)
+            await note.edit_text(
+                f"🎧 <b>{word[:i]}</b>▌\n<code>{'▰' * n * 4}{'▱' * (12 - n * 4)}</code>\n♡ {who}",
+                parse_mode="HTML")
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        pass
+
+
 async def cmd_play(update, context):
     msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
     bot, q = context.bot, " ".join(context.args or []).strip()
-    video = msg.text.split()[0][1:].split("@")[0].lower() == "vplay"
+    name = msg.text.split()[0][1:].split("@")[0].lower()
+    video = name.startswith("vplay")
+    force = name.endswith("force")
+    if force and not await is_admin(bot, chat.id, user.id, msg):
+        await bot.send_message(chat.id, "❌ Force play sirf admin kar sakte hain")
+        return
     if not q:
         await bot.send_message(chat.id, "🎵 Use: /play gaane ka naam")
         return
     who = mention(user, msg)
     note = await bot.send_message(chat.id, f"𝐌𝐮𝐬𝐢𝐜 𝐋𝐨𝐚𝐝𝐢𝐧𝐠 𝐅𝐨𝐫 ♡ {who}", parse_mode="HTML")
+    anim = asyncio.create_task(loading_anim(note, who))
     s = st(chat.id)
     lang, mood = detect_lang(q, s.get("lang") or "hindi"), detect_mood(q)
 
@@ -1176,6 +1243,8 @@ async def cmd_play(update, context):
         return found
 
     joined, found = await asyncio.gather(ensure_joined(bot, chat), find(), return_exceptions=True)
+    anim.cancel()
+    await asyncio.gather(anim, return_exceptions=True)
     err = next((x for x in (joined, found) if isinstance(x, BaseException)), None)
     if isinstance(err, (Banned, NoLink)):
         text, kb = join_error(err)
@@ -1194,16 +1263,20 @@ async def cmd_play(update, context):
     # A manually requested song always has priority over an autoplay prefetch.
     # Queue is consumed before autoplay in next_track(); clear stale prefetched
     # autoplay as an extra guard against a loader already preparing it.
-    s["q"].append(found[0])
+    found[0]["qid"] = f"{msg.message_id}"
+    s["q"].insert(0 if force else len(s["q"]), found[0])
     if s.get("next") and s["next"].get("by") == "Autoplay":
         s["next"] = None
     learn_taste(chat.id, s, found[0])
-    if s["cur"] or s["lock"].locked():
-        await note.edit_text(queue_card(found[0], len(s["q"])), parse_mode="HTML", reply_markup=queue_buttons())
+    if not force and (s["cur"] or s["lock"].locked()):
+        await note.edit_text(queue_card(found[0], len(s["q"])), parse_mode="HTML", reply_markup=queue_buttons(found[0]))
         remember(bot, note)
         await refresh_card(chat.id, full=False)
         return
-    await advance(chat.id)
+    if force and s["lock"].locked():
+        cancel_loading(s)    # loader khud queue ka pehla (yahi) gaana uthayega
+    else:
+        await advance(chat.id)
     try:
         await note.delete()
     except Exception:
@@ -1233,7 +1306,7 @@ async def cmd_volume(update, context):
 HELP = (
     "🎵 <b>ᴍᴜsɪᴄ ᴄᴏᴍᴍᴀɴᴅs</b>\n\n"
     "<blockquote>/play naam — gaana bajao\n/vplay naam — HD video chalao\n/skip /next — agla gaana\n/pause /resume — roko / chalao\n"
-    "/stop /end — band karo\n/queue — line dekho\n/autoplay — apne aap agla (mood ke hisaab se)\n/volume 1-200 — awaaz\n"
+    "/stop /end — band karo\n/queue — line dekho\n/autoplay — apne aap agla (mood ke hisaab se)\n/volume 1-200 — awaaz\n/seek 30 /seekback 30 — aage peeche\n/playforce naam — turant bajao\n"
     "/vcmute /vcunmute — mute\n/loop — ek gaana repeat\n/shuffle — queue mix\n/clean — kachra safai\n/refresh — atak jaye to\n/reload — admin list refresh</blockquote>\n"
     "💡 Example: <code>/play bhojpuri sad song</code>\n"
     "💡 Autoplay user ke mind (Hindi/Bhojpuri/English + mood) se naya gaana bajata hai."
@@ -1241,6 +1314,9 @@ HELP = (
 
 
 async def cmd_musicmenu(update, context):
+    if context.args:
+        await cmd_play(update, context)
+        raise ApplicationHandlerStop
     await context.bot.send_message(update.effective_chat.id, HELP, parse_mode="HTML")
     raise ApplicationHandlerStop
 
@@ -1270,6 +1346,47 @@ async def cmd_control(update, context):
             await bot.send_message(cid, text)
     except Exception as e:
         await bot.send_message(cid, f"❌ {str(e)[:120]}")
+
+
+async def cmd_seek(update, context):
+    msg, cid, bot = update.effective_message, update.effective_chat.id, context.bot
+    if not await is_admin(bot, cid, update.effective_user.id, msg):
+        await bot.send_message(cid, "❌ Ye sirf group admin kar sakte hain")
+        return
+    s = st(cid)
+    t = s["cur"]
+    try:
+        step = int(context.args[0])
+    except (IndexError, ValueError):
+        step = 0
+    if not t or not t["dur"] or step <= 0:
+        await bot.send_message(cid, "Gaana chalte waqt: /seek 30 ya /seekback 30")
+        return
+    if "back" in msg.text.split()[0].lower():
+        step = -step
+    target = max(0, min(t["dur"] - 5, int(position(s)) + step))
+    try:
+        await stream(cid, await download(t), t.get("video", False), seek=target, headers=t.get("headers"))
+    except Exception as e:
+        await bot.send_message(cid, f"❌ Seek nahi hua: {str(e)[:100]}")
+        return
+    s.update(start=time.time(), elapsed=target, paused=False)
+    await refresh_card(cid)
+    await bot.send_message(cid, f"⏩ {clock(target)} par")
+
+
+async def cmd_alive(update, context):
+    await context.bot.send_message(update.effective_chat.id, "✅ Music player chalu hai. /play gaane ka naam")
+
+
+async def warmup():
+    """Bot start hote hi assistant ready karo, taaki pehla gaana late na ho."""
+    try:
+        await assistant()
+        await asyncio.to_thread(__import__, "yt_dlp")
+        print("[MUSIC-VC] assistant ready", flush=True)
+    except Exception as e:
+        print(f"[MUSIC-VC] warmup: {type(e).__name__}: {e}", flush=True)
 
 
 async def cmd_reload(update, context):
@@ -1355,6 +1472,21 @@ async def on_button(update, context):
             await q.answer()
             await q.message.delete()
             return
+        if key.startswith("now:"):
+            s = st(chat.id)
+            t = next((x for x in s["q"] if x.get("qid") == key[4:]), None)
+            if not t:
+                await q.answer("Ye gaana queue me nahi hai", show_alert=True)
+                return
+            s["q"].remove(t)
+            s["q"].insert(0, t)
+            s["bot"] = s["bot"] or bot
+            await q.answer("▶️ Play ho raha hai")
+            if s["lock"].locked():
+                cancel_loading(s)
+            else:
+                await advance(chat.id)
+            return
         if key in ("unban", "join"):
             await assistant()
             if key == "unban":
@@ -1427,7 +1559,8 @@ def setup(app, main_module):
     global M
     M = main_module
     for cmd, handler in (
-        ("play", cmd_play), ("vplay", cmd_play),
+        ("play", cmd_play), ("vplay", cmd_play), ("playforce", cmd_play), ("vplayforce", cmd_play),
+        ("seek", cmd_seek), ("seekback", cmd_seek), ("alive", cmd_alive),
         ("skip", cmd_control), ("next", cmd_control), ("stop", cmd_control), ("end", cmd_control),
         ("pause", cmd_control), ("resume", cmd_control),
         ("vcmute", cmd_control), ("vcunmute", cmd_control),

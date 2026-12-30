@@ -17071,6 +17071,7 @@ async def post_init(app):
     _bg(_load_monitor_loop(app))  # 🧹 silent memory cleanup (koi report nahi)
     import music_vc
     _bg(music_vc.midnight_loop())   # 🌙 raat 12 baje music messages saaf
+    _bg(music_vc.warmup())
     _bg(_vc_notify_loop())    # 🔔 VC join/left notice (3 sec me delete)
     _bg(backup_loop(app))     # 💾 DB ka Telegram backup (redeploy ke baad bhi sab yaad)
     _bg(_keep_alive(app))     # 🛡️ raat ko host sleep / silent death se bachao
