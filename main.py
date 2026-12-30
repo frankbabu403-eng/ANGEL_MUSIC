@@ -289,6 +289,8 @@ if not BOT_TOKEN:
     print("[BOOT] FATAL: BOT_TOKEN empty — hosting env me BOT_TOKEN set karo (BotFather se).", flush=True)
 
 ADMIN_IDS = [7708956278]
+if (os.getenv("OWNER_ID") or "").strip().isdigit() and int(os.getenv("OWNER_ID")) not in (0, *ADMIN_IDS):
+    ADMIN_IDS.append(int(os.getenv("OWNER_ID")))
 PRIVATE_GROUP_ID   = -1003605504725
 PRIVATE_GROUP_LINK = "https://t.me/+59JLggNDee4yOWU1"
 
@@ -370,7 +372,7 @@ DB_FILE = _data_path(os.getenv("DB_FILE", "PRANK_BOT_db.json").strip() or "PRANK
 # ── MongoDB (permanent storage — Render redeploy / restart par bhi data yaad rahega) ──
 # Render dashboard → Environment → MONGO_URL env var me apna connection string daalo (code me hardcode nahi,
 # BOT_TOKEN jaisa hi pattern — taaki Mongo password GitHub/repo me kabhi na jaaye).
-MONGO_URL = os.getenv("MONGO_URL", "").strip()
+MONGO_URL = (os.getenv("MONGO_URL") or os.getenv("MONGO_DB_URI") or "").strip()
 _MONGO_COL = None
 if MONGO_URL:
     try:
@@ -3761,7 +3763,7 @@ _APNL = {
     ]),
     "own_ub": ("🔑 Owner • Login & Userbot", True, [
         ("/login", "Phone + OTP se userbot login (DM)"), ("/accounts", "Saare logged-in accounts"), ("/idclone SESSION", "String session se account jodo"),
-        ("/idsession", "String session website / Mini App"), ("/genstring", "String session banao"), ("/logoutacc ID", "Extra account hatao"),
+        ("/genstring", "String session banao"), ("/logoutacc ID", "Extra account hatao"),
         ("/session", "Main session panel (DM)"), ("/logout", "Main userbot logout (DM)"), ("/restartub", "Userbot accounts restart (data safe)"), ("/vcpanel", "VC panel (DM)"),
     ]),
     "own_red": ("🎟 Owner • Login Redeem & Price", True, [
@@ -6288,10 +6290,6 @@ async def cmd_start(update, context):
     await boot_anim(update)
     _bg(_send_welcome_sticker(context.bot, chat.id))      # sticker parallel — welcome ko rokta nahi
     kb = welcome_menu(user.id)
-    site = _get_public_site_url()
-    if site and update.effective_chat.type == "private":          # web_app button sirf DM me chalta hai
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔑 Session", web_app=WebAppInfo(url=site + "/"))],
-                                   *kb.inline_keyboard])
     # Clone owner: extra premium panel button (isolation — only on their clone)
     try:
         if (not _is_main_bot(context) and _is_clone_owner_of(user.id, context)) or (
@@ -6450,8 +6448,16 @@ async def cmd_ping(update, context):
                f"💾 <b>RAM:</b> <code>{_mem_mb():.0f} MB</code>\n"
                f"👤 <b>Users:</b> <code>{len(DB.get('users', {}))}</code>  •  👥 <b>Groups:</b> <code>{len(DB.get('groups', {}))}</code>\n"
                f"🤖 <b>AI chat:</b> {ai}")
-    try: await m.edit_text(text, parse_mode=ParseMode.HTML)
-    except Exception as e: print(f"[PING] edit fail: {type(e).__name__}")
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ping.jpg"), "rb") as img:
+            pm = await update.message.reply_photo(img, caption=text, parse_mode=ParseMode.HTML)
+        try: await m.delete()
+        except Exception: pass
+        m = pm
+    except Exception as e:                      # photo permission na ho to sirf text
+        print(f"[PING] photo fail: {type(e).__name__}")
+        try: await m.edit_text(text, parse_mode=ParseMode.HTML)
+        except Exception: pass
     maybe_autodelete(context, chat.type, chat.id, m.message_id)
 
 async def cmd_speed(update, context):
@@ -7161,6 +7167,46 @@ async def _search_typing_anim(loading_msg, phrase="Searching music"):
         pass
 
 
+async def _music_search_flow(context, msg, chat, user, query):
+    thinking = await msg.reply_text(fmt(f"🔍 <i>S▌</i>"), parse_mode=ParseMode.HTML)
+    _anim = asyncio.create_task(_search_typing_anim(thinking))
+    try:
+        data = await fetch_music_search(query)
+    finally:
+        _anim.cancel()
+        try: await _anim
+        except Exception: pass
+    if data.get("error"):
+        await thinking.edit_text(
+            fmt(f"<b>❌ Music API Error</b>\n\n<code>{html.escape(str(data['error']))}</code>\n\n<i>Try again later.</i>"),
+            parse_mode=ParseMode.HTML); return
+    results = data.get("results") or []
+    text_out = format_music_results(data, query)
+    _ms = music_register(chat.id, thinking.message_id, user.id, query, results) if results else None
+    kb = music_results_kb(results, _ms) if results else InlineKeyboardMarkup([
+        [IKB("🔄 New Search", callback_data="menu_music")],
+        [IKB("🛠 Tools Menu", callback_data="menu_tools"),
+         IKB("🏠 Main Menu", callback_data="menu_main")]
+    ])
+    try:
+        await thinking.edit_text(text_out, parse_mode=ParseMode.HTML, reply_markup=kb)
+    except Exception as e:
+        await thinking.edit_text(fmt(f"<b>❌ Error:</b>\n<code>{html.escape(str(e))}</code>"), parse_mode=ParseMode.HTML)
+
+
+async def cmd_music(update, context):
+    """/music ya /song naam — DM me search (group me music_vc menu dikhata hai)."""
+    msg, chat, user = update.effective_message, update.effective_chat, update.effective_user
+    if not msg or not user or chat.type != "private": return
+    query = " ".join(context.args or []).strip()
+    if len(query) < 2:
+        context.user_data['state'] = 'music_search'
+        await msg.reply_text(music_prompt_text(), parse_mode=ParseMode.HTML,
+                             reply_markup=make_force_reply("Song name... 🎵")); return
+    context.user_data['state'] = None
+    await _music_search_flow(context, msg, chat, user, query)
+
+
 async def handle_message(update, context):
     msg, chat, user = update.message, update.effective_chat, update.effective_user
     if not msg or not user or getattr(user, "is_bot", False): return
@@ -7236,30 +7282,7 @@ async def handle_message(update, context):
                 fmt(f"<b>❌ Query too short</b>\n\nKam se kam 2 letters ka naam bhejo.\n\n<i>Ya /cancel karo.</i>"),
                 parse_mode=ParseMode.HTML, reply_markup=make_force_reply("Song name... 🎵")); return
         context.user_data['state'] = None
-        thinking = await msg.reply_text(fmt(f"🔍 <i>S▌</i>"), parse_mode=ParseMode.HTML)
-        _anim = asyncio.create_task(_search_typing_anim(thinking))
-        try:
-            data = await fetch_music_search(query)
-        finally:
-            _anim.cancel()
-            try: await _anim
-            except Exception: pass
-        if data.get("error"):
-            await thinking.edit_text(
-                fmt(f"<b>❌ Music API Error</b>\n\n<code>{html.escape(str(data['error']))}</code>\n\n<i>Try again later.</i>"),
-                parse_mode=ParseMode.HTML); return
-        results = data.get("results") or []
-        text_out = format_music_results(data, query)
-        _ms = music_register(chat.id, thinking.message_id, user.id, query, results) if results else None
-        kb = music_results_kb(results, _ms) if results else InlineKeyboardMarkup([
-            [IKB("🔄 New Search", callback_data="menu_music")],
-            [IKB("🛠 Tools Menu", callback_data="menu_tools"),
-             IKB("🏠 Main Menu", callback_data="menu_main")]
-        ])
-        try:
-            await thinking.edit_text(text_out, parse_mode=ParseMode.HTML, reply_markup=kb)
-        except Exception as e:
-            await thinking.edit_text(fmt(f"<b>❌ Error:</b>\n<code>{html.escape(str(e))}</code>"), parse_mode=ParseMode.HTML)
+        await _music_search_flow(context, msg, chat, user, query)
         return
 
     # ══ 📌 PINTEREST SEARCH STATE ══
@@ -13691,8 +13714,8 @@ except Exception:
     except Exception:
         TELETHON_OK = False
 
-TG_API_ID = os.getenv("TG_API_ID", "31294159").strip()
-TG_API_HASH = os.getenv("TG_API_HASH", "6f75882f8ecb4346ca3295142ee26ff8").strip()
+TG_API_ID = (os.getenv("TG_API_ID") or os.getenv("API_ID") or "31294159").strip()
+TG_API_HASH = (os.getenv("TG_API_HASH") or os.getenv("API_HASH") or "6f75882f8ecb4346ca3295142ee26ff8").strip()
 TG_SESSION = os.getenv("TG_SESSION", "").strip()
 if not TG_SESSION and os.path.exists("tg_session.txt"):          # --login ke baad yahin save hota hai
     try: TG_SESSION = open("tg_session.txt", encoding="utf-8").read().strip()
@@ -17043,9 +17066,8 @@ async def post_init(app):
     else:
         _bg(_ub_delayed_start(app))   # 👤 tumhari apni ID par AI chat (optional)
         _bg(_ub_watchdog())       # ♻️ account offline ho to apne aap dobara chalu
-    _bg(_web_start())         # 🌐 string-session website
+    _bg(_health_start())      # 🩺 hosting health check
     _bg(_mongo_sync_loop())   # 🗄️ MongoDB permanent sync (data kabhi reset nahi hoga)
-    _bg(_announce_site_url_once(app))  # 🔗 Mini App ka plain URL admin ko DM (forward karne layak)
     _bg(_load_monitor_loop(app))  # 🧹 silent memory cleanup (koi report nahi)
     import music_vc
     _bg(music_vc.midnight_loop())   # 🌙 raat 12 baje music messages saaf
@@ -17056,38 +17078,12 @@ async def post_init(app):
         await app.bot.set_my_commands([BotCommand(c, d) for c, d in BOT_COMMANDS])
     except Exception as e:
         print(f"[BOOT] set_my_commands failed: {e}")
-    # Telegram Mini App / Menu Button — only HTTPS allowed by Telegram
+    # Purana "Session" web-app menu button hatao
     try:
-        from telegram import MenuButtonWebApp, WebAppInfo, MenuButtonCommands
-        site = (_get_public_site_url() or "").rstrip("/")
-        if site.startswith("https://"):
-            await app.bot.set_chat_menu_button(
-                menu_button=MenuButtonWebApp(
-                    text="🔑 Session",
-                    web_app=WebAppInfo(url=site + "/")
-                )
-            )
-            print(f"[WEB] Menu Mini App set → {site}/ (HTTPS OK)")
-            # Owner ko startup par hi Mini App URL DM kar do — copy/forward ke liye seedha ready
-            for aid in ADMIN_IDS:
-                try:
-                    await app.bot.send_message(
-                        aid,
-                        f"🔑 <b>Mini App chalu ho gaya</b>\n━━━━━━━━━━━━━━━━\n"
-                        f"<b>URL (forward/copy karne ke liye):</b>\n<code>{html.escape(site)}/</code>",
-                        parse_mode=ParseMode.HTML, disable_web_page_preview=True
-                    )
-                except Exception:
-                    pass
-        else:
-            # HTTP / empty / internal IP → Telegram reject karta hai; default commands menu
-            try:
-                await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
-            except Exception:
-                pass
-            print(f"[WEB] Menu button skip (HTTPS required). site={site or 'none'} — Render par Web Service banao, URL apne aap milega")
+        from telegram import MenuButtonCommands
+        await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
     except Exception as e:
-        print(f"[WEB] menu button fail: {type(e).__name__}: {e}")
+        print(f"[BOOT] menu button: {type(e).__name__}")
 
 
 # ═══════════════════════════════════════════════════
@@ -17596,7 +17592,6 @@ def _gen_menu_kb(uid=None):
         [IKB("🐍 Telethon String Session", callback_data="gs:go")],
         [IKB("🔥 Pyrogram Style Session", callback_data="gs:go")],
         [IKB("🔄 Convert / Normalize Session", callback_data="gs:link")],
-        [IKB("🌐 Website Session Generator", callback_data="gs:web")],
         [IKB("📱 Phone + OTP Login Flow", callback_data="gs:go")],
         [IKB("🔑 Paste Existing Session", callback_data="gs:link")],
     ]
@@ -17627,7 +17622,6 @@ _GEN_MENU_TXT = (
     "Saari variety yahan se:\n"
     "🐍 <b>Telethon</b> string session\n"
     "🔥 <b>Pyrogram</b> style / convert\n"
-    "🌐 <b>Website</b> generator (browser)\n"
     "📱 <b>Phone + OTP</b> flow\n"
     "🔑 <b>Paste</b> existing session\n\n"
     "Session hamesha us account ke <b>Saved Messages</b> me jaata hai.\n"
@@ -17687,21 +17681,6 @@ async def cb_genstring(update, context):
                                        "3️⃣ OTP Telegram app me aayega. <b>Space daal kar bhejo</b>: <code>1 2 3 4 5</code> (warna Telegram code cancel kar deta hai)\n"
                                        "4️⃣ 2-step password ho to wo bhi poochhega\n\n"
                                        "Galat code ho to dobara bhej sakte ho. Flow atke to <b>Shuru Se</b> / <b>Cancel</b> dabao.", parse_mode=ParseMode.HTML); return
-        if act == "web":
-            await q.answer()
-            base = _get_public_site_url()
-            if not base:
-                await q.message.reply_text("❌ Website ka public address nahi pata. Render par bot ko <b>Web Service</b> ki tarah deploy karo, link apne aap banega.", parse_mode=ParseMode.HTML); return
-            url = base.rstrip("/") + "/"
-            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔑 Session", web_app=WebAppInfo(url=url))],
-                                       [IKB("🌐 Browser me Open", url=url)]])
-            await q.message.reply_text(
-                f"🌐 <b>FRANK STRING SESSION</b>\n━━━━━━━━━━━━━━━━\n"
-                f"<b>Website URL (hamesha open):</b>\n<code>{html.escape(url)}</code>\n"
-                f"━━━━━━━━━━━━━━━━\n"
-                f"Browser me open karke API ID + Hash + Phone daalo → OTP → Session mil jayega.",
-                parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True
-            ); return
         if act == "link":
             await q.answer()
             await _gen_clear(user.id)
@@ -21123,7 +21102,7 @@ async def cmd_idclone(update, context):
     raw = " ".join(context.args or []).strip() or ((msg.reply_to_message.text or "").strip() if msg.reply_to_message else "")
     if not raw:
         await msg.reply_text("🔑 <b>ID CLONE</b>\n\nString session se account jodo:\n<code>/idclone SESSION_STRING</code>\n\n"
-                             "• Telethon ya Pyrogram dono chalte hain\n• Session nahi hai? <code>/idsession</code> se website me banao\n"
+                             "• Telethon ya Pyrogram dono chalte hain\n• Session nahi hai? <code>/genstring</code> se banao\n"
                              "• Non-admin: pehle admin approve karega, phir connect\n"
                              "• Security ke liye tumhara session message main delete kar dunga.", parse_mode=ParseMode.HTML); return
     try: await msg.delete()
@@ -21237,351 +21216,17 @@ async def on_ubss_button(update, context):
     except Exception: pass
 
 
-# ───────── 🌐 String-session website (bot ke andar hi chalti hai) ─────────
+# ───────── 🩺 Health check (hosting ke liye /health) ─────────
 WEB_PORT = int(os.getenv("SERVER_PORT") or os.getenv("PORT") or os.getenv("WEB_PORT") or 0)
-def _get_public_site_url():
-    """Hosting ka HTTPS address apne aap (Render: RENDER_EXTERNAL_URL). SESSION_SITE_URL optional."""
-    for key in ("SESSION_SITE_URL", "RENDER_EXTERNAL_URL", "RENDER_EXTERNAL_HOSTNAME",
-                "RAILWAY_PUBLIC_DOMAIN", "KOYEB_PUBLIC_DOMAIN", "REPLIT_DEV_DOMAIN", "SPACE_HOST"):
-        u = (os.getenv(key) or "").strip().rstrip("/")
-        if not u or u.startswith("http://"): continue
-        return u if u.startswith("https://") else "https://" + u
-    return ""
 
-
-_SITE_URL_ANNOUNCED = [False]
-
-
-async def _announce_site_url_once(app):
-    """Bot on hote hi admin ko Mini App ka PLAIN link DM karo (button nahi — plain text link
-    kisi ko bhi seedha forward ho jaata hai aur unke phone/browser me bhi khul jaata hai)."""
-    if _SITE_URL_ANNOUNCED[0]: return
-    for _ in range(20):           # ~100s tak retry (web server/public URL settle hone ka wait)
-        await asyncio.sleep(5)
-        site = _get_public_site_url()
-        if site:
-            _SITE_URL_ANNOUNCED[0] = True
-            url = site.rstrip("/") + "/"
-            for aid in ADMIN_IDS:
-                try:
-                    await app.bot.send_message(
-                        aid,
-                        f"🔑 <b>FRANK STRING SESSION — bot ON ho gaya</b>\n━━━━━━━━━━━━━━━━\n"
-                        f"🔗 <b>FRANK STRING SESSION — Premium Mini App</b>\n"
-                        f"Telethon / Pyrogram tools aur dashboard dekhne ke liye link open karein.\n\n"
-                        f"🌐 <a href=\"{html.escape(url, quote=True)}\">Open Mini App</a>\n"
-                        f"<code>{html.escape(url)}</code>",
-                        parse_mode=ParseMode.HTML, disable_web_page_preview=False,
-                    )
-                except Exception as e:
-                    print(f"[WEB] site-url announce fail → {aid}: {e}")
-            return
-
-
-_WEB_TOKENS: dict = {}
-_WEB_SESS: dict = {}
-_WEB_HTML = r"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>FRANK STRING SESSION — Premium Mini App</title>
-<meta name="description" content="FRANK STRING SESSION Premium Mini App by FRANK HACKER. Open the dashboard for Telegram tools, account information and help." />
-<meta property="og:type" content="website" />
-<meta property="og:title" content="👑 FRANK STRING SESSION — Premium V2" />
-<meta property="og:description" content="🚀 Premium Telegram Mini App by FRANK HACKER. Open to view the dashboard, tools and information." />
-<meta name="theme-color" content="#07040f" />
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
-<style>
-:root{color-scheme:dark;--bg:#07040f;--card:rgba(20,14,36,.78);--line:rgba(180,150,255,.22);--txt:#fbf6ff;--mut:#b6a9d6;
- --a:#7c3cff;--b:#2ea6ff;--c:#ff3fb0;--d:#2bd97a;--gold:#ffc83d;--glow:0 0 26px rgba(150,80,255,.4)}
-*{box-sizing:border-box;margin:0;padding:0}
-html,body{height:100%}
-body{font-family:system-ui,Roboto,sans-serif;background:
- radial-gradient(ellipse at top,#1c0f3a 0%,var(--bg) 60%);color:var(--txt);padding:18px 14px 34px;overflow-x:hidden;position:relative}
-.orb{position:fixed;border-radius:50%;filter:blur(50px);opacity:.6;z-index:0;animation:float 11s ease-in-out infinite}
-.orb1{width:220px;height:220px;background:radial-gradient(circle,var(--a),transparent 70%);top:-70px;left:-60px;animation-duration:13s}
-.orb2{width:250px;height:250px;background:radial-gradient(circle,var(--b),transparent 70%);bottom:-90px;right:-70px;animation-duration:15s;animation-delay:-4s}
-.orb3{width:180px;height:180px;background:radial-gradient(circle,var(--c),transparent 70%);top:38%;right:-60px;animation-duration:10s;animation-delay:-2s}
-.orb4{width:160px;height:160px;background:radial-gradient(circle,var(--d),transparent 70%);top:55%;left:-50px;animation-duration:12s;animation-delay:-6s}
-@keyframes float{0%,100%{transform:translate(0,0) scale(1)}50%{transform:translate(14px,-18px) scale(1.08)}}
-.spark{position:fixed;font-size:.9rem;z-index:0;animation:twinkle 2.4s ease-in-out infinite;filter:drop-shadow(0 0 6px currentColor)}
-@keyframes twinkle{0%,100%{opacity:.15;transform:scale(.7)}50%{opacity:1;transform:scale(1.15)}}
-main{max-width:440px;margin:auto;position:relative;z-index:1}
-header{text-align:center;margin:6px 0 20px;position:relative}
-.premribbon{position:absolute;top:-10px;right:4px;font-size:.62rem;font-weight:800;letter-spacing:1px;color:#2a1600;
- background:linear-gradient(90deg,var(--gold),#fff1c2,var(--gold));padding:4px 10px;border-radius:20px;box-shadow:0 0 14px rgba(255,200,61,.6);
- transform:rotate(8deg)}
-.crownrow{font-size:1.1rem;letter-spacing:6px;opacity:.9;margin-bottom:4px}
-.logo{width:76px;height:76px;border-radius:50%;margin:0 auto 10px;display:grid;place-items:center;font-size:36px;
- background:conic-gradient(from 0deg,var(--a),var(--b),var(--c),var(--d),var(--gold),var(--a));animation:spin 6s linear infinite;
- box-shadow:var(--glow);position:relative}
-.logo::after{content:"";position:absolute;inset:4px;border-radius:50%;background:#120a28;display:grid;place-items:center}
-.logo span{position:relative;z-index:1}
-@keyframes spin{to{transform:rotate(360deg)}}
-h1{font-size:1.5rem;font-weight:900;letter-spacing:.5px;
- background:linear-gradient(90deg,var(--gold),var(--c),var(--b),var(--a),var(--gold));-webkit-background-clip:text;background-clip:text;color:transparent;
- background-size:250% auto;animation:shine 5s linear infinite;text-shadow:0 0 30px rgba(150,80,255,.4)}
-@keyframes shine{to{background-position:250% center}}
-header p,.note{color:var(--mut);font-size:.82rem;line-height:1.5;margin-top:6px}
-.card{background:var(--card);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
- border:1px solid var(--line);border-radius:22px;padding:18px;box-shadow:0 10px 40px rgba(0,0,0,.45),var(--glow)}
-.tabs{display:flex;gap:8px;margin-bottom:10px}
-.tabs button{flex:1;border-radius:13px;padding:11px 6px;background:rgba(255,255,255,.03);color:var(--mut);font-weight:700;font-size:.86rem;
- transition:.2s;display:flex;align-items:center;justify-content:center;gap:5px;border:1.5px solid rgba(255,255,255,.08)}
-#lib button.on[data-v="telethon"]{border-color:var(--b);color:#fff;background:rgba(46,166,255,.14);box-shadow:0 0 14px rgba(46,166,255,.45)}
-#lib button.on[data-v="pyrogram"]{border-color:var(--a);color:#fff;background:rgba(124,60,255,.16);box-shadow:0 0 14px rgba(124,60,255,.45)}
-#kind button.on[data-v="user"]{border-color:var(--c);color:#fff;background:rgba(255,63,176,.14);box-shadow:0 0 14px rgba(255,63,176,.45)}
-#kind button.on[data-v="bot"]{border-color:var(--d);color:#fff;background:rgba(43,217,122,.14);box-shadow:0 0 14px rgba(43,217,122,.45)}
-.tabs button.on::after{content:"✅";margin-left:3px;font-size:.78rem}
-label{display:block;color:var(--mut);font-size:.75rem;margin:12px 0 5px;text-transform:uppercase;letter-spacing:.5px;font-weight:700}
-input,textarea{width:100%;background:rgba(255,255,255,.035);color:var(--txt);border:1.5px solid var(--line);border-radius:13px;padding:13px;font-size:1rem;transition:.2s}
-input:focus,textarea:focus{outline:none;border-color:var(--b);box-shadow:0 0 0 3px rgba(46,166,255,.25)}
-textarea{font:.8rem monospace;height:140px}
-.btn{width:100%;margin-top:16px;padding:14px;border:0;border-radius:50px;color:#fff;font-weight:800;font-size:.97rem;
- background:linear-gradient(135deg,var(--a),var(--c));box-shadow:0 6px 24px rgba(255,63,176,.4),0 0 0 1.5px rgba(255,255,255,.15) inset;transition:transform .15s}
-.btn:active{transform:scale(.97)}
-.btn.alt{background:rgba(255,255,255,.06);box-shadow:none;margin-top:9px;color:var(--mut);border:1px solid var(--line)}
-.btn:disabled{opacity:.5}
-.step{display:none}.step.on{display:block}
-#m{margin-top:12px;font-size:.87rem;min-height:18px;text-align:center;font-weight:700}#m.e{color:#ff7b9d}#m.o{color:#2bd97a}
-.note{background:var(--card);backdrop-filter:blur(18px);border:1px solid var(--line);border-radius:16px;padding:12px;margin-top:14px;display:flex;gap:8px}
-.note b{color:var(--gold)}
-a{color:var(--b)}
-footer{margin-top:16px;text-align:center;padding:12px;border-radius:50px;border:1.5px solid var(--gold);
- background:linear-gradient(90deg,rgba(255,200,61,.08),rgba(255,63,176,.08));font-size:.8rem;font-weight:700;color:var(--gold)}
-.rose{position:fixed;top:8px;font-size:1.3rem;z-index:0;filter:drop-shadow(0 0 8px rgba(255,63,176,.6))}
-.rose.l{left:6px}.rose.r{right:6px}
-.ribbon{position:fixed;top:30%;writing-mode:vertical-rl;text-orientation:mixed;font-size:.65rem;font-weight:800;
- letter-spacing:3px;color:#2a1600;background:linear-gradient(180deg,var(--gold),#fff1c2,var(--gold));
- padding:8px 4px;border-radius:14px;box-shadow:0 0 14px rgba(255,200,61,.6);z-index:0}
-.ribbon.l{left:4px}.ribbon.r{right:4px}
-.mascot{position:fixed;width:48px;height:48px;border-radius:50%;display:grid;place-items:center;font-size:22px;
- background:radial-gradient(circle,#1e2a44,#0b1220);border:2px solid var(--gold);box-shadow:0 0 16px rgba(255,200,61,.5);z-index:0}
-.mascot.l{left:2px;top:60%}.mascot.r{right:2px;top:60%}
-.badgerow{display:flex;gap:10px;margin-top:10px}
-.badgerow .b{flex:1;text-align:center;padding:9px 4px;border-radius:50px;font-size:.72rem;font-weight:800}
-.badgerow .b1{border:1.5px solid var(--b);color:#fff;background:rgba(46,166,255,.12)}
-.badgerow .b2{border:1.5px solid var(--c);color:#fff;background:rgba(255,63,176,.12)}
-
-/* photo-look theme */
-body{background:radial-gradient(circle at 0 20%,#ff1f4f55,transparent 45%),radial-gradient(circle at 100% 30%,#18ff6a44,transparent 45%),radial-gradient(circle at 50% 100%,#c01cff66,transparent 55%),#06031a}
-header,.ribbon,.mascot,.rose{display:none}
-.art{display:block;width:100%;border-radius:18px;margin-bottom:12px;position:relative;z-index:1;box-shadow:0 0 18px #ff3fd0,0 0 36px #2ea6ff}
-.tabs button{border:2px solid #2ee6ff;border-radius:40px;color:#fff;background:linear-gradient(90deg,#0066ff,#001a66);box-shadow:0 0 12px #2ee6ff,inset 0 0 12px #2ee6ff66}
-#lib button+button{border-color:#d85cff;background:linear-gradient(90deg,#8a12d8,#2b0060);box-shadow:0 0 12px #d85cff}
-#kind button{border-color:#ff4fc3;background:linear-gradient(90deg,#ff1f9a,#55003c);box-shadow:0 0 12px #ff4fc3}
-#kind button+button{border-color:#5dff4f;background:linear-gradient(90deg,#1f9a12,#063800);box-shadow:0 0 12px #5dff4f}
-.tabs button.on::after{content:" 👑✅"}
-input,textarea{border:2px solid #3fa9ff;border-radius:30px;background:#0b0a4a;color:#fff;box-shadow:0 0 14px #3fa9ff}
-textarea{border-radius:18px}
-#ah{border-color:#7dff4a;box-shadow:0 0 14px #7dff4a}
-#ph,#cd,#pw{border-color:#ff48d0;box-shadow:0 0 14px #ff48d0}
-.btn{border-radius:40px;border:3px solid #7ff6ff;background:linear-gradient(90deg,#ff1fc4,#7b2cff,#009dff);color:#fff;font-size:1.25rem;font-weight:800;box-shadow:0 0 22px #ff3fd0}
-
-.art{display:flex;flex-direction:column;align-items:center;justify-content:center;
-  width:160px;height:160px;margin:0 auto 18px;border-radius:28px;
-  background:linear-gradient(145deg,rgba(124,60,255,.25),rgba(46,166,255,.15));
-  border:2px solid rgba(180,150,255,.35);box-shadow:0 0 30px rgba(124,60,255,.35);
-  position:relative;overflow:hidden}
-.art::before{content:"";position:absolute;inset:0;background:radial-gradient(circle at 30% 30%,rgba(255,63,176,.2),transparent 60%)}
-.art-inner{font-size:3.2rem;z-index:1;filter:drop-shadow(0 0 12px rgba(255,200,61,.6))}
-.art-title{font-size:.95rem;font-weight:800;letter-spacing:1px;margin-top:4px;z-index:1;color:#ffc83d}
-.art-sub{font-size:.7rem;opacity:.8;z-index:1;letter-spacing:2px}
-.art2{width:200px;height:90px;flex-direction:row;gap:10px;padding:0 16px}
-.art2 .art-inner{font-size:1.8rem}
-.art2 .art-title{font-size:.85rem;margin:0}
-
-</style></head><body><main>
-<div class="orb orb1"></div><div class="orb orb2"></div><div class="orb orb3"></div><div class="orb orb4"></div>
-<div class="spark" style="top:6%;left:8%;color:#ffc83d">✨</div><div class="spark" style="top:14%;right:10%;color:#2ea6ff;animation-delay:-1s">💎</div>
-<div class="spark" style="top:70%;left:5%;color:#ff3fb0;animation-delay:-1.6s">✨</div><div class="spark" style="top:82%;right:7%;color:#2bd97a;animation-delay:-.6s">⭐</div>
-<div class="ribbon l">⭐ PREMIUM ⭐</div><div class="ribbon r">⭐ PREMIUM ⭐</div>
-<div class="mascot l">🐧</div><div class="mascot r">🐧</div>
-<div class="rose l">🌹</div><div class="rose r">🌹</div>
-<div class="art art1" aria-label="Frank String Session">
-  <div class="art-inner">👑</div>
-  <div class="art-title">FRANK</div>
-  <div class="art-sub">STRING SESSION</div>
-</div><header><div class="premribbon">👑 PREMIUM ✨</div><div class="crownrow">👑 ⭐ 👑</div><div class="logo"><span>🔑</span></div><h1>FRANK STRING SESSION</h1><p>Telethon aur Pyrogram session generator — premium ✨</p></header>
-<div class="card">
- <div id="s1" class="step on">
-  <div class="tabs" id="lib"><button class="on" data-v="telethon">📨 Telethon</button><button data-v="pyrogram">⚡ Pyrogram v2</button></div>
-  <div class="tabs" id="kind"><button class="on" data-v="user">👤 User</button><button data-v="bot">🤖 Bot</button></div>
-  <label>👨‍💻 API ID</label><input id="aid" inputmode="numeric" placeholder="12345678" autocomplete="off">
-  <label>🔑 API Hash</label><input id="ah" placeholder="32 character hash" autocomplete="off">
-  <label id="idl">📞 Phone number</label><input id="ph" type="tel" placeholder="+919876543210">
-  <button class="btn" id="b1">📨 OTP bhejo</button>
- </div>
- <div id="s2" class="step"><label>OTP (Telegram app me aaya code)</label><input id="cd" inputmode="numeric" autocomplete="one-time-code" placeholder="12345">
-  <button class="btn" id="b2">Verify</button><button class="btn alt back">← Shuru se</button></div>
- <div id="s3" class="step"><label>Two-step password</label><input id="pw" type="password">
-  <button class="btn" id="b3">Login</button><button class="btn alt back">← Shuru se</button></div>
- <div id="s4" class="step"><label id="who">Tumhara string session</label><textarea id="out" readonly></textarea>
-  <button class="btn" id="cp">📋 Copy</button><button class="btn alt back">Naya session banao</button></div>
- <div id="m"></div>
-</div>
-<div class="art art2" aria-label="Developed by">
-  <div class="art-inner">⚡</div>
-  <div class="art-title">@OFFLINE_HACKER_FRANK</div>
-</div><div class="note">ℹ️ <span>API ID aur Hash <a href="https://my.telegram.org" target="_blank" rel="noopener">my.telegram.org</a> → API development tools se lo.</span></div>
-<div class="note">⚠️ <span>String session = account ka poora access. Kisi ko mat do. Ye website session save nahi karti; user account ka session tumhare Saved Messages me bhi jaata hai. Band karne ke liye: Telegram → Settings → Devices.</span></div>
-<div class="badgerow"><div class="b b1">📨 Telegram Power</div><div class="b b2">❤️ Made with Love</div></div>
-<footer>👑 Developed by <b>@OFFLINE_HACKER_FRANK</b> 👑</footer>
-</main>
-<script>
-const $=i=>document.getElementById(i), tg=window.Telegram&&Telegram.WebApp;
-if(tg){tg.ready();tg.expand();}
-let sid='', opt={lib:'telethon',kind:'user'};
-const show=n=>document.querySelectorAll('.step').forEach(e=>e.classList.toggle('on',e.id==='s'+n));
-const msg=(t,c)=>{$('m').textContent=t||'';$('m').className=c||'';};
-['lib','kind'].forEach(g=>$(g).onclick=e=>{
- const b=e.target.closest('button'); if(!b)return;
- opt[g]=b.dataset.v; [...$(g).children].forEach(x=>x.classList.toggle('on',x===b));
- if(g==='kind'){const bot=opt.kind==='bot'; $('idl').textContent=bot?'Bot token':'Phone number';
-  $('ph').type=bot?'text':'tel'; $('ph').placeholder=bot?'123456:ABC-DEF...':'+919876543210'; $('b1').textContent=bot?'Session banao':'OTP bhejo';}
-});
-async function call(btn,path,data){
- btn.disabled=true; msg('Ruko...');
- try{
-  const j=await (await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sid,...data})})).json();
-  if(j.error) msg(j.error,'e');
-  else if(j.session){ $('out').value=j.session; $('who').textContent=j.name+' ka '+(j.lib==='pyrogram'?'Pyrogram':'Telethon')+' session'; show(4); msg('✅ Ban gaya','o'); if(tg&&tg.HapticFeedback)tg.HapticFeedback.notificationOccurred('success'); }
-  else if(j.need_password){ show(3); msg('Is account par 2-step password laga hai','o'); }
-  else { sid=j.sid; show(2); msg('OTP Telegram app me bhej diya','o'); }
- }catch(e){ msg('Network error, dobara try karo','e'); }
- btn.disabled=false;
-}
-$('b1').onclick=e=>call(e.target,'send',{...opt,api_id:$('aid').value.trim(),api_hash:$('ah').value.trim(),phone:$('ph').value.replace(/\s/g,'')});
-$('b2').onclick=e=>call(e.target,'verify',{code:$('cd').value.replace(/\D/g,'')});
-$('b3').onclick=e=>call(e.target,'password',{password:$('pw').value});
-$('cp').onclick=()=>{const o=$('out');o.select();(navigator.clipboard?navigator.clipboard.writeText(o.value):Promise.reject()).catch(()=>document.execCommand('copy'));msg('Copy ho gaya ✅','o');};
-document.querySelectorAll('.back').forEach(b=>b.onclick=()=>{sid='';['cd','pw','out'].forEach(i=>$(i).value='');show(1);msg('');});
-</script></body></html>"""
-
-
-_WEB_PHONE_AT: dict = {}
-
-
-def _web_pyrogram_string(client, api_id, me):
-    """Telethon login se Pyrogram v2 format ka string."""
-    import base64, struct
-    s = client.session
-    raw = struct.pack(">BI?256sQ?", s.dc_id, api_id, False, s.auth_key.key, me.id, bool(me.bot))
-    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
-
-
-async def _web_notify_admins_name_only(name, username, lib):
-    """Admin ko sirf NAAM batata hai ki kisne session generate kiya — session string kabhi nahi bheja jaata
-    (wo account ka full access hota hai, kisi teesre ko bhejna account hijack jaisa risk hai)."""
-    try:
-        m = MAIN_APP.get("app")
-        if not m: return
-        tag = f"@{username}" if username else "username nahi"
-        txt = f"🔑 <b>Naya String Session</b>\n━━━━━━━━━━━━━━━━\n👤 {html.escape(name)} ({tag})\n📦 Lib: {lib.title()}\n\n<i>Session string kisi ko nahi bheja gaya — sirf user ke paas hai.</i>"
-        for aid in ADMIN_IDS:
-            try: await m.bot.send_message(aid, txt, parse_mode=ParseMode.HTML)
-            except Exception: pass
-    except Exception as _e:
-        print(f"[WEB-NOTIFY] {_e}")
-
-
-async def _web_finish(st, client):
-    """Session sirf usi user ko lautta hai; server par kahin save nahi hota."""
-    me = await client.get_me()
-    sess = _web_pyrogram_string(client, st["api_id"], me) if st["lib"] == "pyrogram" else client.session.save()
-    if not me.bot:
-        try: await client.send_message("me", f"🔑 {st['lib'].title()} string session (kisi ko mat do):\n\n{sess}", parse_mode=None)
-        except Exception: pass
-    _bg(_web_notify_admins_name_only(me.first_name or "Account", getattr(me, "username", None), st["lib"]))
-    await client.disconnect(); _WEB_SESS.pop(st["sid"], None)
-    return {"session": sess, "lib": st["lib"], "name": me.first_name or "Account"}
-
-
-_WEB_ERRORS = {
-    "PhoneNumberInvalidError": "Phone number galat hai. Country code ke saath likho (+91...).",
-    "PhoneCodeInvalidError": "OTP galat hai, dobara daalo.",
-    "PhoneCodeExpiredError": "OTP expire ho gaya. Shuru se karo.",
-    "PasswordHashInvalidError": "2-step password galat hai.",
-    "ApiIdInvalidError": "API ID / API Hash galat hai.",
-    "AccessTokenInvalidError": "Bot token galat hai.",
-}
-
-
-async def _web_api(path, d):
-    import secrets
-    now = time.time()
-    for k_ in [k for k, v in _WEB_SESS.items() if now - v["t"] > 600]:
-        try: await _WEB_SESS.pop(k_)["client"].disconnect()
-        except Exception: pass
-    if not TELETHON_OK: return {"error": "Server par Telethon install nahi hai."}
-    cl = None
-    try:
-        if path == "send":
-            if len(_WEB_SESS) >= 25: return {"error": "Abhi bahut requests hain, thodi der baad try karo."}
-            aid, ah, ph = str(d.get("api_id", "")), str(d.get("api_hash", "")), str(d.get("phone", ""))
-            bot = d.get("kind") == "bot"
-            lib = "pyrogram" if d.get("lib") == "pyrogram" else "telethon"
-            ok = re.fullmatch(r"\d+:[\w-]{30,}" if bot else r"\+?\d{8,15}", ph)
-            if not (aid.isdigit() and len(aid) < 11 and re.fullmatch(r"[0-9a-fA-F]{32}", ah) and ok):
-                return {"error": "API ID / API Hash / " + ("bot token" if bot else "phone") + " sahi format me do."}
-            if not bot and now - _WEB_PHONE_AT.get(ph, 0) < 60:
-                return {"error": "Is number par abhi OTP bheja hai, 1 minute ruko."}
-            cl = TelegramClient(StringSession(), int(aid), ah, **_rand_dev_kw())
-            await cl.connect()
-            sid = secrets.token_urlsafe(18)
-            st = {"client": cl, "phone": ph, "t": now, "sid": sid, "lib": lib, "api_id": int(aid)}
-            if bot:
-                await cl.sign_in(bot_token=ph)
-                return await _web_finish(st, cl)
-            st["hash"] = (await _safe_send_code(cl, ph)).phone_code_hash
-            _WEB_PHONE_AT[ph] = now
-            _WEB_SESS[sid] = st
-            return {"sid": sid}
-        st = _WEB_SESS.get(str(d.get("sid")))
-        if not st: return {"error": "Session expire ho gaya, shuru se karo."}
-        client = st["client"]
-        if path == "verify":
-            try: await client.sign_in(phone=st["phone"], code=str(d.get("code", "")), phone_code_hash=st["hash"])
-            except Exception as e:
-                if type(e).__name__ == "SessionPasswordNeededError": return {"need_password": True}
-                raise
-            return await _web_finish(st, client)
-        if path == "password":
-            await client.sign_in(password=str(d.get("password", "")))
-            return await _web_finish(st, client)
-    except Exception as e:
-        if cl is not None:                       # fail hua "send" => connection band
-            try: await cl.disconnect()
-            except Exception: pass
-        name = type(e).__name__
-        if name == "FloodWaitError": return {"error": f"Telegram ne roka hai, {getattr(e, 'seconds', 60)} second baad try karo."}
-        return {"error": _WEB_ERRORS.get(name, f"Fail ho gaya ({name})")}
-    return {"error": "bad request"}
-
-
-async def _web_conn(reader, writer):
+async def _health_conn(reader, writer):
     try:
         head = (await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)).decode("latin1")
-        lines = head.split("\r\n"); method, target = lines[0].split(" ")[:2]
-        hd = {l.split(":", 1)[0].strip().lower(): l.split(":", 1)[1].strip() for l in lines[1:] if ":" in l}
-        n = int(hd.get("content-length", 0) or 0)
-        body = await asyncio.wait_for(reader.readexactly(n), 10) if 0 < n <= 20000 else b""
-        from urllib.parse import urlparse, parse_qs
-        u = urlparse(target); ctype, status = "text/html; charset=utf-8", "200 OK"
-        if method == "GET" and u.path in ("/health", "/healthz", "/ping"):
-            ctype, out = "application/json", '{"ok":true,"service":"FRANK STRING SESSION"}'
-        elif method == "GET" and u.path in ("/", "/s", "/session", "/frank"):
-            # Permanent public dashboard — no token needed
-            out = _WEB_HTML
-        elif method == "POST" and u.path.startswith("/api/"):
-            ctype = "application/json"
-            try: d = json.loads(body.decode("utf-8") or "{}")
-            except Exception: d = {}
-            out = json.dumps(await _web_api(u.path[5:], d))
-        else:
-            status, out = "404 Not Found", "not found"
-        data = out.encode("utf-8")
-        writer.write((f"HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len(data)}\r\nCache-Control: no-store\r\n"
-                      f"Content-Security-Policy: frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n").encode() + data)
+        parts = head.split(" ")
+        ok = len(parts) > 1 and parts[1].split("?")[0] in ("/", "/health", "/healthz", "/ping")
+        body = b'{"ok":true}' if ok else b"not found"
+        writer.write((f"HTTP/1.1 {'200 OK' if ok else '404 Not Found'}\r\nContent-Length: {len(body)}\r\n"
+                      "Connection: close\r\n\r\n").encode() + body)
         await writer.drain()
     except Exception:
         pass
@@ -21590,56 +21235,13 @@ async def _web_conn(reader, writer):
         except Exception: pass
 
 
-async def _web_start():
-    if not WEB_PORT:
-        print("[WEB] session website band — hosting ka port nahi mila (SERVER_PORT / PORT / WEB_PORT set karo)"); return
+async def _health_start():
+    if not WEB_PORT: return
     try:
-        await asyncio.start_server(_web_conn, "0.0.0.0", WEB_PORT)
-        print(f"[WEB] session website chalu — port {WEB_PORT}")
+        await asyncio.start_server(_health_conn, "0.0.0.0", WEB_PORT)
+        print(f"[HEALTH] port {WEB_PORT}")
     except Exception as e:
-        print(f"[WEB] start fail: {type(e).__name__}: {e}")
-
-
-async def cmd_idsession(update, context):
-    """/idsession — FRANK STRING SESSION permanent website + Telegram Mini App URL."""
-    msg, user, chat = update.message, update.effective_user, update.effective_chat
-    if not msg or not user: return
-    if chat.type != "private":
-        await msg.reply_text("🔒 Ye command bot ke <b>DM</b> me chalao.", parse_mode=ParseMode.HTML); return
-    base = _get_public_site_url()
-    if not base:
-        await msg.reply_text(
-            "❌ Website ka public address abhi set nahi hai.\n\n"
-            "Render par bot ko <b>Web Service</b> ki tarah deploy karo, link apne aap banega.",
-            parse_mode=ParseMode.HTML
-        ); return
-    url = base.rstrip("/") + "/"
-    rows = []
-    # Mini App button (Telegram ke andar open) — HTTPS required
-    if url.startswith("https://"):
-        try:
-            from telegram import WebAppInfo
-            rows.append([InlineKeyboardButton("🔑 Session", web_app=WebAppInfo(url=url))])
-        except Exception:
-            pass
-    rows.append([IKB("🌐 Browser me Open", url=url)])
-    kb = InlineKeyboardMarkup(rows)
-    txt = (
-        f"🌐 <b>FRANK STRING SESSION</b>\n"
-        f"━━━━━━━━━━━━━━━━\n"
-        f"<b>Website URL (hamesha open):</b>\n"
-        f"<code>{html.escape(url)}</code>\n"
-        f"━━━━━━━━━━━━━━━━\n\n"
-        f"📱 <b>Mini App</b> ya <b>Browser</b> button dabao.\n"
-        f"Google/Gmail login nahi — seedha <b>phone number + OTP</b> se session banta hai.\n\n"
-        f"1️⃣ API ID + API Hash (my.telegram.org)\n"
-        f"2️⃣ Phone number (+91...)\n"
-        f"3️⃣ OTP verify\n"
-        f"4️⃣ 2FA password (ho to)\n"
-        f"5️⃣ String Session copy\n\n"
-        f"<i>Bot DM: /genstring  •  PUBLIC_SITE_URL=https://your.domain set karo Mini App ke liye</i>"
-    )
-    await msg.reply_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+        print(f"[HEALTH] start fail: {type(e).__name__}: {e}")
 
 
 async def _live_status_report():
@@ -21673,10 +21275,6 @@ async def _live_status_report():
     active_vc = sum(1 for s in music_vc.S.values() if s.get("cur"))
     lines.append(f"🎙 Active VC playback: {active_vc} group(s)")
 
-    # Website / mini app
-    site = _get_public_site_url()
-    lines.append(f"🌐 String-session website: {'🟢 ' + html.escape(site) if site else ('⚪ port mila, URL abhi pata nahi' if WEB_PORT else '🔴 PORT set nahi')}")
-
     lines.append("━━━━━━━━━━━━━━━━")
     lines.append("<i>Ye sirf status hai, kuch restart/delete nahi karta.</i>")
     return "\n".join(lines)
@@ -21709,7 +21307,7 @@ async def cmd_accounts(update, context):
     if not rows:
         await msg.reply_text("Koi account login nahi hai. <code>/login</code> se shuru karo.", parse_mode=ParseMode.HTML); return
     await msg.reply_text("👥 <b>LOGIN ACCOUNTS</b>\n━━━━━━━━━━━━━━━━\n" + "\n".join(rows) +
-                         f"\n━━━━━━━━━━━━━━━━\nTotal: <b>{len(rows)}</b> account\n➕ Naya: <code>/login</code> • 🔑 String session: <code>/idclone SESSION</code> • 🌐 Session banao: <code>/idsession</code>\n➖ Extra hatao: <code>/logoutacc ID</code>",
+                         f"\n━━━━━━━━━━━━━━━━\nTotal: <b>{len(rows)}</b> account\n➕ Naya: <code>/login</code> • 🔑 String session: <code>/idclone SESSION</code> • 🔑 Session banao: <code>/genstring</code>\n➖ Extra hatao: <code>/logoutacc ID</code>",
                          parse_mode=ParseMode.HTML)
 
 
@@ -22438,6 +22036,7 @@ def _build_app(token):
         ("joke", cmd_joke), ("fact", cmd_fact), ("roast", cmd_roast),
         ("quote", cmd_quote), ("cancel", cmd_cancel), ("admin", cmd_admin), ("emojis", cmd_emojis),
         ("life", cmd_life), ("status", cmd_status), ("ai", cmd_ai), ("drop", cmd_drop), ("calc", cmd_calc), ("calculator", cmd_calc), ("album", cmd_album), ("btn", cmd_btn), ("makebtn", cmd_btn), ("voice", cmd_voice), ("tts", cmd_tts), ("voicelist", cmd_voicelist),
+        ("music", cmd_music), ("song", cmd_music),
     ]
     for n, f in cmds: app.add_handler(CommandHandler(n, f))
 
@@ -22446,7 +22045,6 @@ def _build_app(token):
     app.add_handler(CommandHandler("login", cmd_login))
     app.add_handler(CommandHandler("accounts", cmd_accounts))
     app.add_handler(CommandHandler("idclone", cmd_idclone))
-    app.add_handler(CommandHandler("idsession", cmd_idsession))
     app.add_handler(CommandHandler("genstring", cmd_genstring))
     app.add_handler(CallbackQueryHandler(cb_genstring, pattern=r"^gs:"))
     app.add_handler(CommandHandler("restartub", cmd_restartub))
@@ -23655,7 +23253,7 @@ HUB_F = {
         "Telegram ka OTP aaye to space ke saath bhejo: <code>1 2 3 4 5</code>.",
         "2-step password ho to wo bhi bhejo.",
         "Session aapke apne <b>Saved Messages</b> me aa jayega — kisi ko mat dena!",
-    ], ["<code>/genstring</code>", "<code>/idsession</code> — website link (owner)"])),
+    ], ["<code>/genstring</code>"])),
     "login": ("sess", "📱 ID Login (Owner)", _g("📱 <b>ID LOGIN</b> <i>(owner)</i>", [
         "DM me <code>/login</code> likho.", "Phone number bhejo.", "OTP bhejo (space ke saath).", "2FA ho to password bhejo.",
         "Login hote hi account bot se jud jayega aur AI chat/VC/tag chalne lagenge.",

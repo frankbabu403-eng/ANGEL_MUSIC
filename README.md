@@ -1,12 +1,11 @@
 # ARU / FRANK Chatbot — Telegram Bot (Music + VC + Clones)
 
-All-in-one Telegram bot: music search/download, group voice chat, clone bots, AI chat, tools, string-session mini-app.
+All-in-one Telegram bot: music search/download, group voice chat, clone bots, AI chat, tools.
 
 ## Performance & Safety fixes (v2 — Dec 2026)
 
 - **Base64 images removed** from source → `main.py` ~146 KB lighter, faster import & lower RAM.
 - **Hardcoded API keys removed** (security). Use env vars only.
-- String-session page now uses pure CSS art (no binary bloat).
 - Startup & memory footprint improved. Future-ready structure notes below.
 
 ## Quick start (Local / VPS)
@@ -35,7 +34,6 @@ python main.py
 | `DATA_DIR` | — | DB path (Render: `/data`) |
 | `MISSTU_API_KEY` / `GEMINI_KEYS` | — | AI chat |
 | `MONGO_URL` | recommended | permanent storage (Atlas) |
-| `SESSION_SITE_URL` | — | Public URL (Render auto) |
 | `SUPERVISOR` | — | set `0` to disable auto-restart parent |
 
 ## Music tips
@@ -67,3 +65,9 @@ python main.py
 - Removed hardcoded `RITESH_API_KEY` from `music_vc.py`
 - Updated `.env.example` + README
 - Syntax verified clean
+
+
+## v3
+- Session website / Mini App hata diya (/genstring bot ke andar chalta hai; /health chalu hai)
+- Naye: /loop /shuffle /clean, volume aur mute buttons, neon Now Playing card
+- Fix: double skip, pause ke baad progress bar, audio/video cache, clone command, /music DM, env names
