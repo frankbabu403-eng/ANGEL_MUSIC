@@ -239,13 +239,20 @@ async def assistant():
     async with A["lock"]:
         raw = (os.getenv("ASSISTANT_SESSION") or os.getenv("STRING_SESSION") or "").strip()
         if raw:
-            c = A["client"]
+            sess = M._norm_session(raw)
+            if not sess:
+                raise RuntimeError("ASSISTANT_SESSION galat hai")
+            shared = M._ub_live_client(sess)          # userbot me yahi session ho to WAHI client use karo
+            c = shared or A["client"]
+            if shared is None and c is not None and A.get("borrowed"):
+                c = None                              # udhaar ka client band ho chuka
             if c is None:
-                sess = M._norm_session(raw)
-                if not sess:
-                    raise RuntimeError("ASSISTANT_SESSION galat hai")
+                if not M._ub_session_lock(sess):
+                    raise RuntimeError("Assistant session dusre process me chal raha hai")
                 c = M._ub_client(sess)
+            if A["client"] is not c:
                 A["call"] = None
+            A["borrowed"] = shared is not None
             fresh = A["client"] is not c or not c.is_connected()
             if not c.is_connected():
                 await c.connect()
@@ -255,6 +262,8 @@ async def assistant():
             if fresh:
                 A["me"] = None
             A["client"] = c
+            if A["call"] is None:                     # is client par PyTgCalls pehle se ho to wahi lo
+                A["call"] = next((v.get("call") for v in M._VC_MAP.values() if v.get("client") is c), None)
             if A["call"] is None:
                 M._ensure_ffmpeg()
                 PyTgCalls, _ = M._vc_import()
@@ -263,6 +272,9 @@ async def assistant():
                 call = PyTgCalls(c)
                 await call.start()
                 A["call"] = call
+                if shared is not None:                # VC commands bhi yahi call object use karein
+                    key = next((k for k, x in M._ub_all_clients() if x is c), "main")
+                    M._VC_MAP.setdefault(key, {"idle": None, "tok": 0, "task": None}).update(call=call, MS=_, client=c)
         else:
             clients = M._ub_all_clients()
             if not clients:

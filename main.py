@@ -1,4 +1,4 @@
-import asyncio, html, json, random, time, os, datetime, re, math, tempfile, shutil, uuid
+import asyncio, hashlib, html, json, random, time, os, datetime, re, math, tempfile, shutil, uuid
 
 # Load .env before reading BOT_TOKEN/API settings (Render/VPS env still takes precedence).
 try:
@@ -31,7 +31,14 @@ def _supervisor_main():
     while not _stop[0]:
         n += 1; t0 = time.time()
         try:
-            _child[0] = subprocess.Popen([sys.executable] + sys.argv, env=env)
+            _pre = None
+            if sys.platform.startswith("linux"):      # supervisor mare to child bhi band ho (warna 2 bot chalte hain)
+                try:
+                    import ctypes
+                    _libc = ctypes.CDLL(None)
+                    _pre = lambda: _libc.prctl(1, signal.SIGTERM)
+                except Exception: pass
+            _child[0] = subprocess.Popen([sys.executable] + sys.argv, env=env, preexec_fn=_pre)
             code = _child[0].wait()
         except Exception as e:
             print(f"[SUPERVISOR] spawn error: {type(e).__name__}: {e}", flush=True); code = -1
@@ -15372,7 +15379,7 @@ async def _vc_ensure(c):
     await asyncio.to_thread(_ensure_ffmpeg)
     call = PyTgCalls(c)
     await call.start()
-    _VC["call"], _VC["MS"] = call, MS
+    _VC["call"], _VC["MS"], _VC["client"] = call, MS, c
     return call
 
 
@@ -15661,6 +15668,8 @@ async def _ub_watchdog():
         try:
             for key, c in _ub_all_clients():
                 if id(c) in _UB_DEAD:
+                    continue
+                if c not in [x for _, x in _ub_all_clients()]:     # beech me retire ho chuka
                     continue
                 if c.is_connected():
                     continue
@@ -16634,6 +16643,68 @@ def _ub_start_lock():
     return _UB_LOCK[0]
 
 
+# ── 🔒 EK SESSION = EK HI CONNECTION (AuthKeyDuplicatedError se bachav) ──
+_UB_KEY_LOCKS: dict = {}
+
+
+def _ub_key_of(sess_or_client):
+    """Session string ya client ka auth-key fingerprint (string alag ho, key same ho to bhi pakde)."""
+    try:
+        s = StringSession(sess_or_client) if isinstance(sess_or_client, str) else sess_or_client.session
+        return hashlib.sha256(s.auth_key.key).hexdigest()[:24]
+    except Exception:
+        return None
+
+
+def _ub_live_client(sess):
+    """Is session ka pehle se bana userbot client (main ya extra), warna None."""
+    k = _ub_key_of(sess)
+    if not k: return None
+    for c in [_UB.get("client")] + [v.get("client") for v in _UB_EXTRA.values()]:
+        if c is not None and _ub_key_of(c) == k: return c
+    return None
+
+
+async def _ub_retire(c):
+    """Client ko PEHLE list se nikalo, phir disconnect — warna online-loop use dobara connect kar deta hai."""
+    if _UB.get("client") is c: _UB["client"] = None
+    for k, v in list(_UB_EXTRA.items()):
+        if v.get("client") is c: _UB_EXTRA.pop(k, None)
+    try: await c.disconnect()
+    except Exception: pass
+
+
+def _ub_session_lock(sess):
+    """Isi machine par doosra process (purana bot / dusra folder) same session na chala paye."""
+    k = _ub_key_of(sess)
+    if not k or k in _UB_KEY_LOCKS: return True
+    try:
+        import fcntl
+        fh = open(os.path.join(tempfile.gettempdir(), f"ub_{k}.lock"), "a")
+    except Exception:
+        return True
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close(); return False
+    except OSError:
+        fh.close(); return True
+    _UB_KEY_LOCKS[k] = fh
+    return True
+
+
+async def _ub_drop_assistant(sess):
+    """Music assistant ne isi session ka alag client banaya ho to use band karo."""
+    import sys
+    mv = sys.modules.get("music_vc")
+    if not mv: return
+    c = mv.A.get("client")
+    if c is not None and _ub_key_of(c) == _ub_key_of(sess) and _ub_live_client(sess) is not c:
+        mv.A["client"] = mv.A["call"] = mv.A["me"] = None
+        try: await c.disconnect()
+        except Exception: pass
+
+
 async def _ub_extra_start(sess, app=None, force=False):
     """Ek time me ek hi start (lock) — warna ek hi session do baar connect hoke Telegram se kill ho jata hai."""
     async with _ub_start_lock():
@@ -16645,13 +16716,15 @@ async def _ub_extra_start_impl(sess, app=None, force=False):
     ⚠️ Fail hone par client ko disconnect karte hain (pehle khula reh jata tha => 'Task was destroyed but it is pending' spam)."""
     if not UB_ENABLED:          # telethon / TG_API_ID / TG_API_HASH set nahi => crash ki jagah None
         return None
-    if not force:                                    # ye session pehle se chal raha ho to DOBARA connect NAHI (same session do jagah => Telegram kill)
-        for _k, _v in list(_UB_EXTRA.items()):
-            try:
-                if (DB.get("ub_sessions") or {}).get(_k) == sess and _v["client"].is_connected():
-                    import types as _types
-                    return _types.SimpleNamespace(first_name=_v.get("name") or _k, id=(int(_k) if str(_k).isdigit() else _k))
-            except Exception: pass
+    old_c = _ub_live_client(sess)
+    if old_c is not None:
+        is_main = _UB.get("client") is old_c
+        if (is_main or not force) and old_c.is_connected():    # pehle se chal raha — dobara connect NAHI
+            return await old_c.get_me()
+        await _ub_retire(old_c)                                # pehle purana band, TAB naya
+    if not _ub_session_lock(sess):
+        raise RuntimeError("Ye session isi server par dusre process me chal raha hai — purana bot band karo")
+    await _ub_drop_assistant(sess)
     c = _ub_client(sess)
     _live = False
     try:
@@ -16787,11 +16860,14 @@ async def _userbot_start_main_impl(app, force=False):
             print("[USERBOT] main session pehle auto-logout hua — /login se naya session do, phir /restartub", flush=True)
             return
         if _UB.get("client"):                       # pehle se chal raha ho to purana band karo (re-login)
-            try:
-                await _UB["client"].disconnect()
-            except Exception:
-                pass
-            _UB["client"] = None
+            await _ub_retire(_UB["client"])
+        _dup = _ub_live_client(TG_SESSION)          # yahi session extra me bhi chal raha ho to pehle wo band
+        if _dup is not None:
+            await _ub_retire(_dup)
+        if not _ub_session_lock(TG_SESSION):
+            print("[USERBOT] ⚠️ main session dusre process me chal raha hai — connect nahi kiya (purana bot band karo)", flush=True)
+            return
+        await _ub_drop_assistant(TG_SESSION)
         c = _ub_client(TG_SESSION)
         try:
             await c.connect()
