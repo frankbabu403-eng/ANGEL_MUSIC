@@ -817,24 +817,44 @@ async def drop_card(s):
             pass
 
 
+async def _upgrade_card(s, cid, gen, msg):
+    """Generated banner ko background me banao; playback/status card ko block na karo."""
+    try:
+        photo = await card(s["cur"])
+        if s.get("gen") != gen or s.get("msg") is not msg:
+            return
+        from telegram import InputMediaPhoto
+        await msg.edit_media(
+            media=InputMediaPhoto(media=photo, caption=caption(s), parse_mode="HTML"),
+            reply_markup=buttons(s),
+        )
+    except Exception as e:
+        print(f"[MUSIC-VC] banner upgrade: {type(e).__name__}: {e}")
+
+
 async def send_card(s, cid):
     t, bot = s["cur"], s["bot"]
-    for photo in ("card", t["thumb"]):
-        if not photo:
-            continue
+    # Show a responsive text/thumbnail card first. Heavy custom banner rendering
+    # and thumbnail download happen after the controls are already visible.
+    try:
+        if t.get("thumb"):
+            s["msg"] = await bot.send_photo(
+                cid, t["thumb"], caption=caption(s), parse_mode="HTML", reply_markup=buttons(s)
+            )
+        else:
+            s["msg"] = await bot.send_message(
+                cid, caption(s), parse_mode="HTML", reply_markup=buttons(s)
+            )
+    except Exception:
         try:
-            if photo == "card":
-                photo = await card(t)
-            s["msg"] = await bot.send_photo(cid, photo, caption=caption(s), parse_mode="HTML", reply_markup=buttons(s))
-            break
-        except Exception as e:
-            print(f"[MUSIC-VC] card: {e}")
-    else:
-        try:
-            s["msg"] = await bot.send_message(cid, caption(s), parse_mode="HTML", reply_markup=buttons(s))
+            s["msg"] = await bot.send_message(
+                cid, caption(s), parse_mode="HTML", reply_markup=buttons(s)
+            )
         except Exception:
-            pass
+            s["msg"] = None
     remember(bot, s["msg"])
+    if s["msg"]:
+        asyncio.create_task(_upgrade_card(s, cid, s["gen"], s["msg"]))
 
 
 async def stream(cid, path, video=False, seek=0, headers=None):
@@ -843,6 +863,13 @@ async def stream(cid, path, video=False, seek=0, headers=None):
     kw = {} if video else {"video_flags": MediaStream.Flags.IGNORE}
     if seek:
         kw["ffmpeg_parameters"] = f"-ss {int(seek)}"
+    elif isinstance(path, str) and path.startswith(("http://", "https://")):
+        # Direct YouTube/API streams can briefly stall or close their HTTP socket.
+        # Ask FFmpeg to reconnect instead of ending the Telegram voice stream early.
+        kw["ffmpeg_parameters"] = (
+            "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
+            "-reconnect_on_http_error 4xx,5xx -rw_timeout 15000000"
+        )
     if headers and str(path).startswith("http"):
         kw["headers"] = headers
     if video:
@@ -1042,18 +1069,30 @@ async def stop(cid):
     await leave(cid)
 
 
+_END_EVENT_GEN = {}
+
 async def on_stream_update(*args):
     u = args[-1]
     name = type(u).__name__
-    if name in ("StreamEnded", "StreamAudioEnded"):
-        cid = u.chat_id
-        s = S.get(cid)
-        t = s["cur"] if s else None
-        if t and str(t.get("path")).startswith("http") and t["dur"] and position(s) < t["dur"] - 15:
-            t["no_direct"] = True
-            asyncio.create_task(repeat(cid, s["gen"]))
-        elif t and position(s) > 3:
-            asyncio.create_task(repeat(cid, s["gen"]) if s["loop"] else advance(cid, s["gen"]))
+    if name not in ("StreamEnded", "StreamAudioEnded"):
+        return
+    cid = u.chat_id
+    s = S.get(cid)
+    t = s["cur"] if s else None
+    if not s or not t:
+        return
+    gen = s["gen"]
+    # PyTgCalls may emit both audio-ended and stream-ended for the same track.
+    # Process only one event per generation, otherwise two tasks race and skip tracks.
+    if _END_EVENT_GEN.get(cid) == gen:
+        return
+    _END_EVENT_GEN[cid] = gen
+    elapsed = position(s)
+    if str(t.get("path")).startswith("http") and t.get("dur") and elapsed < t["dur"] - 15:
+        t["no_direct"] = True
+        asyncio.create_task(repeat(cid, gen))
+    elif elapsed > 3:
+        asyncio.create_task(repeat(cid, gen) if s["loop"] else advance(cid, gen))
 
 
 async def control(cid, key):
