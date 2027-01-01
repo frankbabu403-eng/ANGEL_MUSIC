@@ -16583,24 +16583,24 @@ async def _ub_force_logout(key, err_name="", client=None, is_main=False):
                 _UB_EXTRA.pop(_k, None)
         # Keep DB/env session intact. Avoid a tight reconnect loop while the other
         # process/deployment is still shutting down.
-        _WD_RETRY["dead:" + key] = time.time() + 300
-        _WD_RETRY[key] = time.time() + 300
+        # Duplicated auth key dobara kabhi nahi chalti: retry bekaar, naya login chahiye.
+        _WD_RETRY["dead:" + key] = time.time() + 86400 * 365
+        _WD_RETRY[key] = time.time() + 86400 * 365
         alert_key = f"{key}:AuthKeyDuplicatedError"
         if alert_key not in _UB_LOGOUT_ALERT:
             _UB_LOGOUT_ALERT.add(alert_key)
             txt = (
-                f"⚠️ <b>USERBOT SESSION CONFLICT</b>\\n━━━━━━━━━━━━━━━━\\n"
-                f"👤 Account: <code>{html.escape(key)}</code>\\n"
-                f"❌ Telegram ne same session ko ek se zyada active connection par detect kiya.\\n"
-                f"✅ Saved session ko delete nahi kiya; sirf is process ka client roka hai.\\n"
-                f"⏳ 5 minute baad retry hoga. Purana deployment/process poori tarah stop hona zaroori hai.\\n"
-                f"Telegram → Settings → Devices me purane bot/server session ko terminate karein."
+                f"⚠️ <b>USERBOT SESSION CONFLICT</b>\n━━━━━━━━━━━━━━━━\n"
+                f"👤 Account: <code>{html.escape(key)}</code>\n"
+                f"❌ Ye session do jagah se chali, Telegram ne ise band kar diya.\n"
+                f"1️⃣ Purana deployment/process band karo\n"
+                f"2️⃣ <code>/login</code> se naya session banao"
             )
             try:
                 await _ub_alert_owner(MAIN_APP.get("app"), txt)
             except Exception as _e:
                 print(f"[USERBOT] conflict alert fail: {type(_e).__name__}", flush=True)
-        print(f"[USERBOT] session conflict for {key}; session retained, retry delayed 300s", flush=True)
+        print(f"[USERBOT] session conflict for {key}; no retry; /login se naya session do", flush=True)
         return
     # client mark dead + disconnect
     try:

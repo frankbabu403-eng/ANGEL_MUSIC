@@ -47,6 +47,15 @@ SINGERS = {
 OLD_SINGERS = ("kishore kumar", "mohammed rafi", "lata mangeshkar", "kumar sanu", "udit narayan")
 VOLUME = max(1, min(200, int(os.getenv("MUSIC_VOLUME", "160") or 160)))
 CACHE, LOADING, FOUND, JOINED, MAIN_IN = {}, {}, {}, {}, {}
+URLS = {}                     # direct link cache: key -> (time, url, headers, dur)
+VC_TIMEOUT = int(os.getenv("VC_JOIN_TIMEOUT", "25") or 25)
+DEAD_SESSION = set()          # assistant ki kharab session string (dobara try nahi)
+DEAD_MSG = ("ASSISTANT_SESSION kharab ho chuki hai (do jagah se chali thi). "
+            "Nayi string banao, env me badlo aur restart karo.")
+
+
+class VCTimeout(Exception):
+    pass
 ADMINS, VOTES = {}, {}
 VOTES_NEEDED = max(1, int(os.getenv("MUSIC_VOTES", "5") or 5))
 IST = 19800
@@ -242,6 +251,8 @@ async def assistant():
             sess = M._norm_session(raw)
             if not sess:
                 raise RuntimeError("ASSISTANT_SESSION galat hai")
+            if sess in DEAD_SESSION:
+                raise RuntimeError(DEAD_MSG)
             shared = M._ub_live_client(sess)          # userbot me yahi session ho to WAHI client use karo
             c = shared or A["client"]
             if shared is None and c is not None and A.get("borrowed"):
@@ -255,7 +266,14 @@ async def assistant():
             A["borrowed"] = shared is not None
             fresh = A["client"] is not c or not c.is_connected()
             if not c.is_connected():
-                await c.connect()
+                try:
+                    await c.connect()
+                except Exception as e:
+                    if "duplicated" not in type(e).__name__.lower():
+                        raise
+                    DEAD_SESSION.add(sess)            # sirf assistant ruke; userbot chalta rahe
+                    A.update(client=None, call=None, me=None)
+                    raise RuntimeError(DEAD_MSG) from None
             if fresh and not await c.is_user_authorized():
                 A["client"] = None
                 raise RuntimeError("String session expire ho gaya, naya banao")
@@ -490,6 +508,9 @@ async def _fetch(key, t):
         if not t.get("video") and not t.get("no_direct"):
             found = await _first_audio(t)
             if found and found.startswith("http"):
+                if len(URLS) > 200:
+                    URLS.clear()
+                URLS[key] = (time.time(), found, t.get("headers"), t["dur"])
                 return found
             if found:
                 CACHE[key] = found
@@ -529,6 +550,11 @@ async def download(t):
     if key in CACHE and os.path.exists(CACHE[key]):
         t["path"] = CACHE[key]
         return CACHE[key]
+    hit = URLS.get(key)
+    if hit and time.time() - hit[0] < 1800:
+        _, t["path"], t["headers"], dur = hit
+        t["dur"] = t["dur"] or dur
+        return t["path"]
     if key not in LOADING:
         LOADING[key] = asyncio.create_task(_fetch(key, t))
     path = await asyncio.shield(LOADING[key])
@@ -880,7 +906,11 @@ async def stream(cid, path, video=False, seek=0, headers=None):
         kw["audio_parameters"] = AudioQuality.MEDIUM
     except ImportError:
         pass
-    await call.play(cid, MediaStream(path, **kw))
+    try:
+        await asyncio.wait_for(call.play(cid, MediaStream(path, **kw)), VC_TIMEOUT)
+    except asyncio.TimeoutError:
+        await leave(cid)
+        raise VCTimeout(f"{VC_TIMEOUT}s me VC join nahi hua") from None
     try:
         await call_do(("resume", "resume_stream"), cid)
     except Exception:
@@ -928,7 +958,7 @@ async def next_track(s):
 def vc_blocked(e):
     name, text = type(e).__name__, str(e).lower()
     return (
-        "GroupCall" in name or "ChatAdminRequired" in name or "admin privileges" in text
+        name == "VCTimeout" or "assistant_session" in text or "GroupCall" in name or "ChatAdminRequired" in name or "admin privileges" in text
         or "chat_admin_required" in text or "groupcall_forbidden" in text
         or "participant_join_missing" in text or "join as" in text
     )
@@ -983,6 +1013,7 @@ async def advance(cid, gen=None):
                     if not str(path).startswith("http") or vc_blocked(e):
                         raise
                     t["no_direct"] = True
+                    URLS.clear()
                     path = await download(t)
                     await stream(cid, path, t.get("video", False))
                 if mine != s["gen"]:
@@ -995,6 +1026,9 @@ async def advance(cid, gen=None):
                 t = t or getattr(e, "track", None)
                 cleanup(t)
                 print(f"[MUSIC-VC] play: {type(e).__name__}: {e}")
+                if isinstance(e, VCTimeout) or "assistant_session" in str(e).lower():
+                    await say(s, cid, f"⚠️ {html.escape(str(e))}\nVC band/chalu karke /play dobara bhejo.")
+                    break                             # baar-baar retry nahi
                 if vc_blocked(e):
                     s["q"].clear()
                     s["next"] = None
