@@ -9,6 +9,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fonts-noto-core ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# yt-dlp ko YouTube ke liye JavaScript runtime chahiye
+COPY --from=denoland/deno:bin-2.5.6 /deno /usr/local/bin/deno
+
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt

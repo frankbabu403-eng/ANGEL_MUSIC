@@ -57,6 +57,18 @@ DEAD_MSG = ("ASSISTANT_SESSION kharab ho chuki hai (do jagah se chali thi). "
 class VCTimeout(Exception):
     pass
 ADMINS, VOTES = {}, {}
+API_DEAD = [0.0]             # download API 404 de to 10 min tak skip
+_BG = set()
+
+
+def bg(coro):
+    """Button ko block kiye bina background kaam."""
+    task = asyncio.create_task(coro)
+    _BG.add(task)
+    task.add_done_callback(lambda x: (_BG.discard(x), x.cancelled() or x.exception()))
+    return task
+
+
 VOTES_NEEDED = max(1, int(os.getenv("MUSIC_VOTES", "5") or 5))
 IST = 19800
 
@@ -122,6 +134,8 @@ async def api_search(q, limit=10):
 
 async def api_download(t):
     import tempfile
+    if time.time() < API_DEAD[0]:
+        raise RuntimeError("API HTTP 404 (download endpoint not found)")
     video = bool(t.get("video"))
     vid = t["id"] if re.fullmatch(r"[A-Za-z0-9_-]{11}", t["id"]) else ""
     params = {"query": vid or t["url"] or t["title"], "dl_type": "video" if video else "audio", "api_key": YT_KEY}
@@ -141,6 +155,7 @@ async def api_download(t):
                         if r.status_code == 404:
                             # A missing endpoint is not transient; do not waste three retry windows.
                             last_err = "API HTTP 404 (download endpoint not found)"
+                            API_DEAD[0] = time.time() + 600
                             break
                         if r.status_code != 200:
                             raise RuntimeError(f"API HTTP {r.status_code}")
@@ -491,7 +506,7 @@ def _direct_url(t):
 async def _first_audio(t):
     """Direct link aur API file dono saath; jo pehle mile wahi bajega."""
     tasks = [asyncio.create_task(asyncio.wait_for(asyncio.to_thread(_direct_url, t), 12))]
-    if YT_KEY:
+    if YT_KEY and time.time() >= API_DEAD[0]:
         tasks.append(asyncio.create_task(asyncio.wait_for(api_download(t), 240)))
     pending = set(tasks)
     try:
@@ -563,6 +578,42 @@ async def download(t):
         LOADING[key] = asyncio.create_task(_fetch(key, t))
     path = await asyncio.shield(LOADING[key])
     t["path"] = path
+    return path
+
+
+def _audio_file(t):
+    import yt_dlp, tempfile
+    vid = t["id"]
+    src = f"https://youtu.be/{vid}" if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) else f"ytsearch1:{t['title']}"
+    opts = {"format": "bestaudio[abr<=160]/bestaudio/best", "noplaylist": True, "quiet": True,
+            "no_warnings": True, "socket_timeout": 8, "max_filesize": 50 * 1024 * 1024,
+            "outtmpl": os.path.join(tempfile.gettempdir(), "yt_%(id)s.%(ext)s")}
+    if os.getenv("YT_COOKIES"):
+        opts["cookiefile"] = os.getenv("YT_COOKIES")
+    with yt_dlp.YoutubeDL(opts) as y:
+        info = y.extract_info(src, download=True)
+        if "entries" in info:
+            info = info["entries"][0]
+        done = info.get("requested_downloads") or []
+        path = (done[0].get("filepath") if done else None) or y.prepare_filename(info)
+    if not os.path.isfile(path) or os.path.getsize(path) < 10240:
+        raise RuntimeError("audio file nahi bani")
+    return path
+
+
+async def warm(t):
+    """Gaane ki local file pehle se bana lo: turant chalega aur atkega nahi."""
+    if t.get("video"):
+        return None
+    key = "a:" + (t["id"] or t["title"])
+    if key in CACHE and os.path.exists(CACHE[key]):
+        return CACHE[key]
+    try:
+        path = await asyncio.wait_for(asyncio.to_thread(_audio_file, t), 90)
+    except Exception as e:
+        print(f"[MUSIC-VC] warm: {type(e).__name__}")
+        return None
+    CACHE[key] = t["path"] = path
     return path
 
 
@@ -738,20 +789,19 @@ def btn(text, key, style):
 def buttons(s):
     dur = s["cur"]["dur"] if s["cur"] else 0
     pos = min(position(s), dur) if dur else position(s)
-    n = max(0, min(10, int(10 * pos / dur))) if dur else 10
-    bar = f"{clock(pos)} {'━' * n}♬{'─' * (10 - n)} {clock(dur) if dur else 'LIVE'}"
+    n = max(0, min(6, int(6 * pos / dur))) if dur else 6
+    bar = f"{clock(pos)} {'━' * n}♬{'─' * (6 - n)} {clock(dur) if dur else 'LIVE'}"
     auto, loop = s.get("auto"), s["loop"]
     return InlineKeyboardMarkup([
         [btn(bar, "time", "primary")],
         [btn("▷", "resume", "success"), btn("II", "pause", "primary"), btn("↻", "replay", "primary"),
-         btn("▶▶I", "skip", "primary"), btn("▢", "stop", "danger")],
-        [btn("🔁 ᴀᴜᴛᴏᴘʟᴀʏ : ON ✅" if auto else "🔁 ᴀᴜᴛᴏᴘʟᴀʏ : OFF ❌", "auto", "success" if auto else "primary")],
-        [btn("🔉 Vol −", "voldown", "primary"), btn("🔇 Unmute" if s["muted"] else "🔈 Mute", "mute", "danger"),
-         btn("🔊 Vol +", "volup", "success")],
-        [btn("🔂 Loop ON" if loop else "🔂 Loop OFF", "loop", "success" if loop else "primary"),
-         btn("🔀 Shuffle", "shuffle", "primary")],
-        [btn("📜 Queue", "queue", "success"), btn("🧹 Clean", "clean", "primary")],
-        [btn("✘ ᴄʟᴏsᴇ ✘", "close", "danger")],
+         btn("⏭", "skip", "primary"), btn("▢", "stop", "danger")],
+        [btn("🔉", "voldown", "primary"), btn("🔇" if s["muted"] else "🔈", "mute", "danger"),
+         btn("🔊", "volup", "success")],
+        [btn("Auto ✅" if auto else "Auto ❌", "auto", "success" if auto else "primary"),
+         btn("Loop ✅" if loop else "Loop ❌", "loop", "success" if loop else "primary"),
+         btn("🔀", "shuffle", "primary")],
+        [btn("📜 Queue", "queue", "success"), btn("🧹", "clean", "primary"), btn("✘ Close", "close", "danger")],
     ])
 
 
@@ -770,7 +820,7 @@ async def refresh_card(cid, full=True):
 
 async def ticker(cid, gen):
     while True:
-        await asyncio.sleep(12)
+        await asyncio.sleep(20)
         s = S.get(cid)
         if not s or s["gen"] != gen or not s["cur"]:
             return
@@ -838,6 +888,30 @@ async def repeat(cid, gen):
     await advance(cid, gen)
 
 
+async def resume_broken(cid, gen, at):
+    """Gaana beech me kat gaya: wahi se dobara chalao (3 baar tak)."""
+    s = st(cid)
+    t = s["cur"]
+    if gen != s["gen"] or not t:
+        return
+    t["retries"] = t.get("retries", 0) + 1
+    if t["retries"] <= 3:
+        try:
+            path = await warm(t)
+            if not path:
+                URLS.pop(("v:" if t.get("video") else "a:") + (t["id"] or t["title"]), None)
+                path = await download(t)
+            async with s["lock"]:
+                if gen != s["gen"]:
+                    return
+                await stream(cid, path, t.get("video", False), seek=at, headers=t.get("headers"))
+                s.update(start=time.time(), elapsed=at, paused=False)
+            return
+        except Exception as e:
+            print(f"[MUSIC-VC] resume: {type(e).__name__}: {e}")
+    await advance(cid, gen)
+
+
 async def drop_card(s):
     if s["msg"]:
         msg, s["msg"] = s["msg"], None
@@ -891,15 +965,15 @@ async def stream(cid, path, video=False, seek=0, headers=None):
     _, call = await assistant()
     from pytgcalls.types import MediaStream
     kw = {} if video else {"video_flags": MediaStream.Flags.IGNORE}
-    if seek:
-        kw["ffmpeg_parameters"] = f"-ss {int(seek)}"
-    elif isinstance(path, str) and path.startswith(("http://", "https://")):
+    if isinstance(path, str) and path.startswith(("http://", "https://")):
         # Direct YouTube/API streams can briefly stall or close their HTTP socket.
         # Ask FFmpeg to reconnect instead of ending the Telegram voice stream early.
         kw["ffmpeg_parameters"] = (
             "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
-            "-reconnect_on_http_error 4xx,5xx -rw_timeout 15000000"
+            "-reconnect_on_network_error 1 -reconnect_on_http_error 5xx -rw_timeout 15000000"
         )
+    if seek:
+        kw["ffmpeg_parameters"] = f"-ss {int(seek)} " + kw.get("ffmpeg_parameters", "")
     if headers and str(path).startswith("http"):
         kw["headers"] = headers
     if video:
@@ -919,22 +993,31 @@ async def stream(cid, path, video=False, seek=0, headers=None):
         await call_do(("resume", "resume_stream"), cid)
     except Exception:
         pass
-    try:
-        await call_do(("change_volume_call",), cid, st(cid)["vol"])
-    except Exception as e:
-        print(f"[MUSIC-VC] volume: {type(e).__name__}")
+    bg(call_do(("change_volume_call",), cid, st(cid)["vol"]))
+
+
+async def _pick(s):
+    t = await autoplay_pick(s)
+    if t:
+        await download(t)
+        if s.get("picking") is asyncio.current_task():
+            s["next"] = t
+    return t
 
 
 async def prefetch(s):
     try:
         if s["q"]:
-            await download(s["q"][0])
+            t = s["q"][0]
+            await download(t)
+            await warm(t)
         elif s["auto"] and not s["next"]:
-            gen, t = s["gen"], await autoplay_pick(s)
-            if t and gen == s["gen"]:
-                await download(t)
-                if gen == s["gen"]:
-                    s["next"] = t
+            task = s.get("picking")
+            if not task or task.done():
+                task = s["picking"] = bg(_pick(s))
+            t = await asyncio.shield(task)
+            if t:
+                await warm(t)
     except Exception as e:
         print(f"[MUSIC-VC] prefetch: {type(e).__name__}: {e}")
 
@@ -943,6 +1026,11 @@ async def next_track(s):
     t = s["q"].pop(0) if s["q"] else None
     if not t and s["auto"]:
         ready, s["next"] = s["next"], None
+        task, s["picking"] = s.get("picking"), None
+        if not ready and task:                  # jo pehle se dhundh raha hai usi ka wait
+            await asyncio.wait({task})
+            if not task.cancelled() and not task.exception():
+                ready = task.result()
         # same lang prefer — cross-lang autoplay band
         if ready and (ready.get("lang") or s["lang"]) == s["lang"]:
             t = ready
@@ -989,11 +1077,6 @@ async def advance(cid, gen=None):
         old, s["cur"] = s["cur"], None
         cleanup(old)
         await drop_card(s)
-        if old:
-            try:
-                await call_do(("pause", "pause_stream"), cid)
-            except Exception:
-                pass
         fail_count = 0
         for _ in range(5):
             t = None
@@ -1097,7 +1180,7 @@ async def stop(cid):
     s = st(cid)
     s["gen"] += 1
     cancel_loading(s)
-    s["next"] = None
+    s["next"] = s["picking"] = None
     cleanup(s["cur"])
     for t in s["q"]:
         cleanup(t)
@@ -1126,11 +1209,21 @@ async def on_stream_update(*args):
         return
     _END_EVENT_GEN[cid] = gen
     elapsed = position(s)
-    if str(t.get("path")).startswith("http") and t.get("dur") and elapsed < t["dur"] - 15:
-        t["no_direct"] = True
-        asyncio.create_task(repeat(cid, gen))
-    elif elapsed > 3:
-        asyncio.create_task(repeat(cid, gen) if s["loop"] else advance(cid, gen))
+    if t.get("dur") and elapsed < t["dur"] - 15:
+        # agli baar ka end event dobara pakda jaye
+        _END_EVENT_GEN.pop(cid, None)
+        if not t.get("resuming"):
+            t["resuming"] = True
+
+            async def fix():
+                try:
+                    await resume_broken(cid, gen, int(elapsed))
+                finally:
+                    t["resuming"] = False
+
+            bg(fix())
+    else:
+        bg(repeat(cid, gen) if s["loop"] else advance(cid, gen))
 
 
 async def control(cid, key):
@@ -1138,7 +1231,9 @@ async def control(cid, key):
     if key == "auto":
         s["auto"] = not s["auto"]
         _save_autoplay(cid, s["auto"])
-        await refresh_card(cid)
+        if s["auto"] and s["cur"]:
+            bg(prefetch(s))
+        bg(refresh_card(cid))
         return f"🔁 Autoplay {'ON' if s['auto'] else 'OFF'}"
     if key == "queue":
         rows = [f"{i}. {t['title'][:35]}" for i, t in enumerate(s["q"][:5], 1)]
@@ -1165,7 +1260,7 @@ async def control(cid, key):
     if key == "replay":
         await stream(cid, await download(s["cur"]), s["cur"].get("video", False), headers=s["cur"].get("headers"))
         s.update(start=time.time(), elapsed=0, paused=False)
-        await refresh_card(cid)
+        bg(refresh_card(cid))
         return "↻ Dobara shuru"
     if key in ("pause", "resume"):
         if (key == "resume") != s["paused"]:
@@ -1178,27 +1273,28 @@ async def control(cid, key):
             await call_do(("pause", "pause_stream"), cid)
             s["elapsed"] = position(s)
             s["paused"] = True
-        await refresh_card(cid)
+        bg(refresh_card(cid))
         return "⏸ Paused" if s["paused"] else "▶️ Resumed"
     if key == "mute":
         await call_do(("unmute", "unmute_stream") if s["muted"] else ("mute", "mute_stream"), cid)
         s["muted"] = not s["muted"]
-        await refresh_card(cid)
+        bg(refresh_card(cid))
         return "🔇 Muted" if s["muted"] else "🔊 Unmuted"
     if key == "loop":
         s["loop"] = not s["loop"]
-        await refresh_card(cid)
+        bg(refresh_card(cid))
         return f"🔂 Loop {'ON' if s['loop'] else 'OFF'}"
     if key == "shuffle":
         if len(s["q"]) < 2:
             return "🔀 Shuffle ke liye queue me 2+ gaane chahiye"
         random.shuffle(s["q"])
+        bg(prefetch(s))
         return "🔀 Queue mix ho gayi"
     if key in ("volup", "voldown"):
         vol = max(1, min(200, s["vol"] + (20 if key == "volup" else -20)))
         await call_do(("change_volume_call",), cid, vol)
         s["vol"] = vol
-        await refresh_card(cid)
+        bg(refresh_card(cid))
         return f"🔊 Volume {vol}"
     return ""
 
@@ -1275,13 +1371,19 @@ async def perform(bot, cid, key, by):
     if key in ("skip", "stop"):
         VOTES.pop((cid, key), None)
         word = "sᴋɪᴩᴩᴇᴅ" if key == "skip" else "ᴇɴᴅᴇᴅ/sᴛᴏᴩᴩᴇᴅ"
-        try:
+        async def note():
             remember(bot, await bot.send_message(cid, ended_text(by, word), parse_mode="HTML"))
-        except Exception:
-            pass
+
+        bg(note())
         if key == "skip":
             if not cancel_loading(s):
-                await advance(cid, s["gen"])
+                gen = s["gen"]
+                if s["q"]:                       # pehle ready karo, tab tak purana bajta rahe
+                    try:
+                        await download(s["q"][0])
+                    except Exception:
+                        pass
+                await advance(cid, gen)
         else:
             await stop(cid)
         return ""
@@ -1360,7 +1462,8 @@ async def cmd_play(update, context):
     if not force and (s["cur"] or s["lock"].locked()):
         await note.edit_text(queue_card(found[0], len(s["q"])), parse_mode="HTML", reply_markup=queue_buttons(found[0]))
         remember(bot, note)
-        await refresh_card(chat.id, full=False)
+        bg(prefetch(s))
+        bg(refresh_card(chat.id, full=False))
         return
     if force and s["lock"].locked():
         cancel_loading(s)    # loader khud queue ka pehla (yahi) gaana uthayega
@@ -1567,10 +1670,16 @@ async def on_button(update, context):
             if not t:
                 await q.answer("Ye gaana queue me nahi hai", show_alert=True)
                 return
-            s["q"].remove(t)
-            s["q"].insert(0, t)
             s["bot"] = s["bot"] or bot
             await q.answer("▶️ Play ho raha hai")
+            try:
+                await download(t)                # tab tak purana gaana bajta rahega
+            except Exception:
+                pass
+            if t not in s["q"]:
+                return
+            s["q"].remove(t)
+            s["q"].insert(0, t)
             if s["lock"].locked():
                 cancel_loading(s)
             else:

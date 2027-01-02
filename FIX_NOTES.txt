@@ -26,3 +26,11 @@ Important runtime limits:
 - The main deployment entry point is `main.py`; it registers `music_vc.py` and its commands. Several legacy Pyrogram module files in this archive are retained for compatibility/reference and import the historical RUHIMUSIC package, which is not included in this ZIP. Do not use `__main__.py` as the Render start command for this main.py deployment.
 - The Render service still needs valid BOT_TOKEN, Telegram API credentials, ASSISTANT_SESSION/STRING_SESSION, and a working music API key/endpoint configured in its environment.
 - Run one active deployment per bot token and per Telegram user session to avoid Telegram Conflict/AuthKeyDuplicatedError.
+
+SPEED + STABILITY FIX
+- Skip / Abhi Play: naya gaana ready hone tak purana bajta hai; agla gaana pehle se file me download hota hai.
+- Beech me kata gaana ab shuru se nahi, wahi se resume hota hai.
+- Buttons ka reply background kaam ka wait nahi karta.
+- API 404 par 10 min tak us API ko skip.
+- Compact button layout.
+- Dockerfile me deno, yt-dlp[default] naya version.
