@@ -19550,35 +19550,19 @@ TAG_AUTOJOIN = os.getenv("TAG_AUTOJOIN", "1").strip() != "0"    # userbot group 
 
 
 def _tag_fmt_batch(chunk, start, total, vc=False, note="", shy=""):
-    """Tag board. TAG_STYLE=card (default): saaf card, har naam alag line; inline: ek line me sab; classic: purana quote-box.
-    Har batch me numbering 1..5, bots 🤖, members 🌸. Note/link sirf head me ek baar."""
-    items = []
-    for j, (u, n) in enumerate(chunk, start=1):
-        ico = "🤖" if str(u) in _UB_BOT_IDS else "🌸"
+    """Compact mention board; custom command text is shown verbatim, without generated filler."""
+    names = []
+    for _j, (u, n) in enumerate(chunk, start=1):
         n = _INVIS_RE.sub("", n or "").strip() or "Member"
         n = n[:48]
-        try: tag = mention(int(u), n)
-        except Exception: tag = html.escape(n)
-        items.append((j, ico, tag))
-    shown = min(start + len(chunk), total)
-    pct = int(shown * 10 / max(total, 1))
-    bar = "▰" * pct + "▱" * (10 - pct)
-    shy_l = f"\n💌 <i>{html.escape(shy)}</i>" if shy else ""
-    if TAG_STYLE == "classic":
-        rows = [f"{ico} <b>{j}</b> ➜ {tag}" + ("  ·  🎧 <b>Aao VC</b>" if vc else "") for j, ico, tag in items]
-        return "<blockquote>" + "\n".join(rows) + "</blockquote>" + shy_l + f"\n{bar}  <i>{shown}/{total}</i>"
-    rng = f"{start + 1}–{shown}" if len(chunk) > 1 else f"{shown}"
-    if TAG_STYLE == "inline":
-        title = "🎙 <b>VC ME AAO</b>" if vc else "📢 <b>SUNO SABKO</b>"
-        names = "  ✦  ".join(f"{ico} {tag}" for _j, ico, tag in items)
-        return f"{title}\n{names}{shy_l}\n<code>{bar}</code> <i>{shown}/{total}</i>"
-    # ── NEW CLEAN CARD (ARU style box) ──
-    _NUM = "❶❷❸❹❺❻❼❽❾❿"
-    rows = [f"│ {_NUM[j - 1] if j <= 10 else j}  {tag}" + ("  🎧" if vc else "") for j, _ico, tag in items]
-    foot = ("🎧 <i>VC me aao</i>" if vc else (f"💌 <i>{html.escape(shy)}</i>" if shy else "✨ <i>Reply karo</i>"))
-    top = f"╭─ {'🎙' if vc else '📢'} <b>{rng}</b>/<b>{total}</b>"
-    return top + "\n" + "\n".join(rows) + f"\n╰─ {foot}"
-
+        try:
+            names.append(mention(int(u), n))
+        except Exception:
+            names.append(html.escape(n))
+    custom = f"\n💬 <blockquote>{html.escape(note)}</blockquote>" if note else ""
+    extra = f"\n💌 <i>{html.escape(shy)}</i>" if shy and not note else ""
+    footer = "\n🎧 <i>Voice chat me aaiye</i>" if vc and not note else ""
+    return "📢 <b>Everyone</b>\n" + "  ✦  ".join(names) + custom + extra + footer
 
 def _tag_name(first=None, last=None, username=None):
     """Naam saaf karo: invisible/khali naam par 'Member' (warna mention gayab ho jata hai)."""
@@ -19972,8 +19956,10 @@ async def _tag_job(context, chat, head, skip_uid=None, markup=None, vc=False, no
         for i in range(0, len(items), TAG_BATCH):
             if cid in _TAG_STOP: break
             chunk = items[i:i + TAG_BATCH]
-            shy = (await liner()) if liner else ((await _shayari_line()) if shayari else "")
-            line = _tag_fmt_batch(chunk, i, len(items), vc, note, shy)
+            # If command text was supplied, use only that exact text; no random funny/shayari suffix.
+            shy = (await liner()) if liner and not note else ((await _shayari_line()) if shayari and not note else "")
+            batch_note = note if len(note) <= 1500 else ""
+            line = _tag_fmt_batch(chunk, i, len(items), vc, batch_note, shy)
             _use_ub = bool(via_ub and (not TAG_SPLIT or (i // TAG_BATCH) % 2 == 0) and await _ub_can_mention(cid, chunk))
             ok, _v_after = await _tag_send_line(context, cid, line, _use_ub)     # TAG_SPLIT: ek batch userbot se, agla bot se
             if _use_ub and not _v_after: via_ub = False                        # userbot fail => baaki sab bot se
@@ -20195,23 +20181,16 @@ _TAG_KINDS = {
 
 
 def _tag_head_block(emo, title, user, note):
-    """User note short ho to title banaye (/tagall VC aao => title VC aao)."""
+    """Stable header; preserve the exact custom text supplied after the command."""
     u = mention(user.id, user.first_name)
-    if note and len(note) <= 100:
-        lines = [
-            "╭─ " + emo + " <b>" + html.escape(note[:80]) + "</b>",
-            "│ 👤 " + u,
-            "│ 👥 <code>⟦TOTAL⟧</code>",
-            "╰───────────────",
-        ]
-        return "\n".join(lines), ""
     lines = [
         "╭─ " + emo + " <b>" + sf(title) + "</b>",
         "│ 👤 " + u,
         "│ 👥 <code>⟦TOTAL⟧</code>",
         "╰───────────────",
     ]
-    return "\n".join(lines) + "\n" + _note_line(note), note
+    return "\n".join(lines), note
+
 def _tag_start_cmd(kind):
     emo, title = _TAG_KINDS[kind]
     async def _c(update, context):

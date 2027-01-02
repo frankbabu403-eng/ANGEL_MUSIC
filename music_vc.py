@@ -138,6 +138,10 @@ async def api_download(t):
                         if r.status_code in (401, 403):
                             last_err = f"API key rejected (HTTP {r.status_code})"
                             break
+                        if r.status_code == 404:
+                            # A missing endpoint is not transient; do not waste three retry windows.
+                            last_err = "API HTTP 404 (download endpoint not found)"
+                            break
                         if r.status_code != 200:
                             raise RuntimeError(f"API HTTP {r.status_code}")
                         kind = r.headers.get("content-type", "")
